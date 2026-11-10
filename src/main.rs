@@ -245,6 +245,10 @@ fn main() -> ExitCode {
                 print!("{}", include_str!("shells/shellllm.fish"));
                 ExitCode::SUCCESS
             }
+            Shell::Nu => {
+                print!("{}", include_str!("shells/shellllm.nu"));
+                ExitCode::SUCCESS
+            }
             _ => {
                 eprintln!("shellllm: init for this shell is not implemented yet");
                 ExitCode::FAILURE
