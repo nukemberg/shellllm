@@ -1,6 +1,10 @@
-# Project Instructions for AI Agents
+# shellllm
 
-This file provides instructions and context for AI coding agents working on this project.
+Natural language → shell command, fast. Press a key in fish/nushell, get an editable command in the buffer. Rust, single static binary, daemon + thin client.
+
+- **SPEC.md** — what and why (goals, user stories, targets, open questions)
+- **docs/DESIGN.md** — how (process model, wire protocol, module layout, validation, integrations)
+- Work is tracked in bd: one epic per milestone (M0–M6). `bd ready` for next task.
 
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:1105d646 -->
 ## Beads Issue Tracker
@@ -60,18 +64,36 @@ This protocol applies when ending a Beads implementation workflow. It is subordi
 
 ## Build & Test
 
-_Add your build and test commands here_
+Use `just` (no Makefile). Recipes to maintain in `justfile`:
 
 ```bash
-# Example:
-# npm install
-# npm test
+just build        # cargo build --release
+just test         # cargo test (mock backend, no network)
+just test-live    # cargo test -- --ignored (needs ANTHROPIC_API_KEY)
+just lint         # cargo fmt --check && cargo clippy -- -D warnings
+just bench        # hyperfine on `ask` round trip + live latency set
 ```
 
 ## Architecture Overview
 
-_Add a brief overview of your project architecture_
+- `shellllm ask` — sync, std-only client. Builds request from flags + NUL-separated history on stdin, talks NDJSON over a unix socket, prints the command. Auto-spawns the daemon if the socket is missing.
+- `shellllm daemon` — tokio. Context builder + redactor → tier router (backend → validate → escalate) → sanitized response. Owns warm HTTP clients, caches, SQLite log.
+- `shellllm init <shell>` — prints the widget snippet (`src/shells/*`).
+- Module map: see docs/DESIGN.md §3.
+
+## Invariants (do not break)
+
+1. **Never execute a generated command.** Not in validation, not in tests, not "just to check". Syntax checks use parse-only modes (`fish -n`, `bash -n`, `nu-check`) with the command passed as an argument, never interpolated into a shell string.
+2. **`ask` stays tiny.** No tokio, reqwest, TLS, rusqlite, or regex in the client path. Startup + round trip target < 15 ms; keep the benchmark green.
+3. **Everything leaving the machine goes through the redactor**, at a single choke point on the assembled payload. `--dry-run` must show exactly what would be sent.
+4. **Model output is untrusted.** Strip control chars/escape sequences, reject newlines (v0) before it reaches a terminal buffer.
+5. API keys never in config.toml or logs.
 
 ## Conventions & Patterns
 
-_Add your project-specific conventions here_
+- Rust 2024 edition, `anyhow` in binaries/daemon glue, `thiserror` for library-ish module errors.
+- XDG paths everywhere, including macOS (see DESIGN §1.2).
+- Things marked **(provisional)** in DESIGN.md are deliberately undecided — implement behind a config switch and measure, don't bikeshed.
+- Tests use the mock `Backend`; live API tests are `#[ignore]`.
+- Search with `rg`/`fd`/`ast-grep`; helper scripts in Python run via `uv`.
+- Target shells for dev: fish 4.9, nushell 0.117 (check `nu --version` — the nu `commandline`/keybinding API drifts between versions).

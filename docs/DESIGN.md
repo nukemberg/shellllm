@@ -1,0 +1,263 @@
+# shellllm — design
+
+Companion to [SPEC.md](../SPEC.md). SPEC says *what*; this says *how*. Decisions marked **(provisional)** are best guesses that need real usage before they are settled — revisit them with data from the log, don't argue them in advance.
+
+## 1. Process model
+
+One binary, two very different runtime profiles:
+
+| Path | Runtime | Constraint |
+|---|---|---|
+| `shellllm ask` | sync, std only (`std::os::unix::net::UnixStream`) | < 15 ms incl. socket round trip. **No tokio, no TLS, no config parsing beyond socket path.** |
+| `shellllm daemon` | tokio multi-thread, reqwest (rustls, HTTP/2) | holds warm connections, config, caches, log |
+| `shellllm init/log/doctor` | sync | no latency constraint |
+
+`main` dispatches on subcommand before any heavy initialisation. The tokio runtime is built only inside the `daemon` arm (and the in-process fallback, if we ever add one). Keep a CI check (or a benchmark) on `ask` startup so a stray dependency doesn't regress it.
+
+### 1.1 Daemon lifecycle (provisional: auto-spawn)
+
+`ask` connects to the socket. On `ENOENT` / `ECONNREFUSED`:
+
+1. take an exclusive `flock` on `<runtime_dir>/spawn.lock` (avoid two shells spawning two daemons),
+2. re-try connect (someone else may have won),
+3. spawn `shellllm daemon --detach` (`setsid`, stdio to the daemon log file),
+4. poll connect every 5 ms up to 300 ms, then send the request.
+
+The daemon removes a stale socket on start, exits on `SIGTERM`, and optionally after an idle timeout (config, default off). launchd/systemd units come in M6 for users who prefer them; auto-spawn stays as the fallback.
+
+### 1.2 Paths
+
+| What | Path |
+|---|---|
+| runtime dir | `$XDG_RUNTIME_DIR/shellllm/` else `$TMPDIR/shellllm-$UID/` (macOS `TMPDIR` is per-user). Dir `0700`, socket `0600`. |
+| socket | `<runtime_dir>/sock` |
+| config | `$XDG_CONFIG_HOME/shellllm/config.toml` (default `~/.config/...`, also on macOS) |
+| log db | `$XDG_DATA_HOME/shellllm/log.db` (default `~/.local/share/...`) |
+| daemon log | `$XDG_STATE_HOME/shellllm/daemon.log` |
+
+Explicit XDG on macOS on purpose, not `~/Library/Application Support`.
+
+## 2. Wire protocol
+
+Newline-delimited JSON over the unix socket, one request → one response per connection (connections are cheap locally; no multiplexing needed).
+
+```jsonc
+// request
+{
+  "v": 1,
+  "shell": "fish" | "nu" | "zsh" | "bash",
+  "shell_version": "4.9.3",
+  "buffer": "find large files modified this week",
+  "cwd": "/Users/x/proj",
+  "exit_code": 0,
+  "last_cmd": "…",            // optional
+  "history": ["…", "…"],      // most recent last, already capped by the widget
+  "known_names": null,        // aliases+functions, see §6.2; null = use cached
+  "session": "fish:12345",    // shell pid, keys per-session caches
+  "dry_run": false
+}
+// response
+{
+  "v": 1,
+  "command": "fd -t f -S +100m --changed-within 1w",
+  "tier": 0,                    // index into config tiers
+  "attempts": [{ "tier": 0, "ms": 612, "ok": true }],
+  "tags": ["destructive"],      // from §6.4, widget may show a marker
+  "note": null,                 // human-readable reason on failure/escalation
+  "error": null,                // set => command may be best-effort or empty
+  "payload": null               // dry_run only: exact provider request bodies
+}
+```
+
+`ask` builds the request from flags + stdin (so widgets don't have to emit JSON — painful in fish):
+
+```
+shellllm ask --shell fish --shell-version V --cwd DIR --exit-code N [--last-cmd C] [--session S] [--dry-run] -- <buffer…>
+stdin: history entries, NUL-separated (optional)
+stdout: the command only (exit 0) | nothing (exit 1, message on stderr)
+```
+
+`ask --json` prints the full response for debugging and tests.
+
+## 3. Crate layout
+
+Single package for now, lib + bin; split into a workspace only if compile times or the `ask` dependency footprint demand it.
+
+```
+src/
+  main.rs            subcommand dispatch (clap, derive)
+  client.rs          ask: build request, connect/spawn, print     (std only)
+  proto.rs           Request / Response serde types, versioned     (serde only)
+  paths.rs           XDG + runtime dir resolution                  (std only)
+  daemon/
+    mod.rs           tokio listener, per-connection task
+    router.rs        tier loop: backend → validate → escalate
+    prompt.rs        static system prompt per dialect + user block
+    context.rs       daemon-side context (git, ls, tool inventory) with caches
+    redact.rs        secret patterns + entropy check
+  backend/
+    mod.rs           trait Backend
+    anthropic.rs
+    openai_compat.rs (M5)
+  validate/
+    mod.rs           Validator pipeline, result type
+    syntax.rs        per-dialect parse check
+    binaries.rs      first-token-of-each-stage resolution
+    danger.rs        destructive pattern tagging
+  sanitize.rs        strip control chars / escapes from model text
+  log.rs             SQLite (rusqlite, bundled)  (M4)
+  shells/
+    fish.fish        init snippets, include_str!'d
+    nu.nu
+```
+
+Dependency budget for `ask`: `clap`, `serde`, `serde_json`. Everything else is daemon-only. If clap's startup cost shows up in the benchmark, hand-parse `ask` args.
+
+## 4. Backends
+
+```rust
+#[async_trait] // or native async fn in trait
+trait Backend: Send + Sync {
+    async fn complete(&self, req: &Prompt) -> Result<Completion>;
+}
+struct Completion { raw: String, parsed: Option<ModelAnswer>, usage: Usage, latency: Duration }
+struct ModelAnswer { command: String, needs_escalation: bool, note: Option<String> }
+```
+
+- One `reqwest::Client` per backend instance, built at daemon start, `http2_prior_knowledge` off (ALPN negotiates), `pool_idle_timeout` long, TCP keepalive on. Optionally fire a cheap request at startup to warm TLS (config flag; measure whether it matters).
+- **Anthropic**: Messages API. System prompt as a content block with `cache_control: ephemeral`. Note min cacheable prefix length — if our static prompt is below it, caching is a no-op; measure and pad tool hints into the static part if worthwhile.
+- **Output format (provisional)**: M0 uses plain text + defensive fence stripping. M1 adds forced tool use (`tool_choice: {type: tool, name: "emit_command"}`) and we **measure** latency/quality vs plain text on the same request set before choosing a default (SPEC open q3). Both modes stay behind a config switch until then.
+- API key: `ANTHROPIC_API_KEY`, else file `~/.config/shellllm/anthropic.key` (must be `0600`, refuse otherwise). Keychain later if wanted.
+
+## 5. Prompting
+
+Static part (cacheable, per dialect — one cached prefix per shell):
+
+- role + output contract: exactly one command line, no prose, no fences
+- dialect rules (nu: structured pipelines, `ls | where size > 1mb`, no bash-isms like `$(...)`, `&&` → `;` / `and`…; fish: `(cmd)` not `$(cmd)`, `and`/`or`, no heredocs)
+- tool preference hints from config
+- safety: prefer non-destructive variants, never chain `sudo` unless asked
+
+Variable part: a compact context block (key: value lines, not JSON — fewer tokens) then the request. For US4 (empty buffer + failed last command) the request becomes "fix this command: … (exit N)".
+
+Escalation retries append the previous attempt and the validator's failure reason ("`fdd`: command not found").
+
+## 6. Validation
+
+Pipeline runs after each tier's answer; each validator returns `Pass | Fail(reason) | Tag(tag)`.
+
+### 6.1 Syntax
+
+- fish: `fish --no-config -n -c <cmd>` (parse only).
+- nu: `nu --no-config-file -c 'nu-check --debug ...'` — or pass the command via a temp file; measure cost. nu startup is the expensive one; if it's > ~50 ms consider keeping a warm `nu` process or linking `nu-parser` (heavy, last resort).
+- bash/zsh: `bash -n -c` / `zsh -n -c`.
+
+Never run the command. Shelling out to `-n` is safe because it only parses; still pass the command as an argument/stdin, never interpolate it into another shell string.
+
+### 6.2 Binary exists
+
+Split into pipeline stages per dialect (a rough tokenizer is fine for v0 — `|`, `;`, `&&`, `||`, `and`, `or`, subshell parens), take the first word, strip env assignments / `sudo` / `env` / `^` (nu external prefix), resolve against:
+
+1. `$PATH` (daemon caches the directory listing, refresh on miss),
+2. shell builtins (static list per dialect, generated once from the shell),
+3. aliases/functions — `known_names` from the widget. Widget sends it only when its hash changed (`session` + hash cached in daemon) to keep `ask` cheap. Exact mechanism is provisional (SPEC open q4).
+
+### 6.3 Self-report
+
+`needs_escalation: true` escalates. `confidence` is **not** used for routing in v0 (small models are poorly calibrated, SPEC open q6); if we emit it at all, we log it to see whether it correlates with accept rate.
+
+### 6.4 Destructive patterns
+
+Regex set (`rm -rf`, `dd of=`, `mkfs`, `> /dev/sd*`, `chmod -R`, `chown -R`, `curl|wget … | sh`, `git push --force`, `git reset --hard`, nu `rm -r`…). Produces a `destructive` tag, never escalation or blocking.
+
+### 6.5 Escalation budget
+
+`max_tiers` = config tier count; `max_total_ms` (default 6000). If the budget is exhausted, return the best attempt (first that passed syntax, else last) with `error` set.
+
+## 7. Context & redaction
+
+Widget-side: buffer, cwd, exit code, last cmd, last N history, shell version, session id. Daemon-side (cached, per cwd with short TTL): `git rev-parse --abbrev-ref HEAD` + `git status --porcelain | head`, capped `ls`, tool inventory (config list ∩ `$PATH`, refreshed on `$PATH` change).
+
+Redactor runs over the *assembled* user block (single choke point, so nothing bypasses it):
+
+- known token shapes: `sk-ant-…`, `ghp_…`/`github_pat_…`, `AKIA…`, `xox[bp]-…`, JWTs, PEM blocks
+- `KEY=value` where KEY matches `(?i)(secret|token|pass|key|auth)`
+- `Authorization:` / `Cookie:` headers, `--password[= ]…`, `-p<inline>` for mysql-likes
+- high-entropy tokens ≥ 20 chars (Shannon entropy threshold, tune with fixtures)
+
+Replacement: `«redacted:kind»`. `--dry-run` returns the exact provider payload after redaction. Fixture-driven unit tests; acceptance test plants a fake secret in history.
+
+## 8. Shell integrations
+
+### 8.1 fish
+
+```fish
+function __shellllm_postexec --on-event fish_postexec
+    set -g __shellllm_status $status
+    set -g __shellllm_last $argv[1]
+end
+
+function __shellllm_widget
+    set -l buf (commandline)
+    set -l out (history --null --max 10 | shellllm ask --shell fish \
+        --shell-version $FISH_VERSION --cwd $PWD \
+        --exit-code $__shellllm_status --last-cmd "$__shellllm_last" \
+        --session fish:$fish_pid -- $buf)
+    and commandline -r -- $out
+    commandline -f repaint
+end
+
+bind ctrl-g __shellllm_widget
+```
+
+`$status` inside a bind function does not reliably reflect the last user command, hence the `fish_postexec` capture. Waiting indicator: set a "…" marker in the prompt / `commandline -f repaint` before the call (polish).
+
+### 8.2 nushell (riskiest — spike in M0)
+
+nu 0.117 has `commandline edit --replace`. Keybinding sketch:
+
+```nu
+$env.config.keybindings ++= [{
+  name: shellllm, modifier: control, keycode: char_g, mode: [emacs vi_insert vi_normal]
+  event: { send: executehostcommand,
+           cmd: "commandline edit --replace (history | last 10 | get command | str join (char nul) | shellllm ask --shell nu --shell-version (version | get version) --cwd $env.PWD --exit-code $env.LAST_EXIT_CODE --session $'nu:(($nu.pid))' -- (commandline))" }
+}]
+```
+
+Questions the spike must answer: does `executehostcommand` preserve the buffer on error, does `LAST_EXIT_CODE` reflect the user's last command (not the hook), is `history` fast enough with a large sqlite history, what does the user see while blocked, and can `commandline set-prompt` show a waiting marker.
+
+### 8.3 Common
+
+Empty buffer + non-zero last exit → fix mode (US4). Empty buffer + zero exit → no-op. Output passes `sanitize` (strip C0/C1 controls, ESC sequences; reject embedded newlines in v0).
+
+## 9. Logging (M4)
+
+SQLite, WAL, one writer task in the daemon fed by a channel (never block the response on a log write).
+
+```sql
+CREATE TABLE request (
+  id INTEGER PRIMARY KEY, ts INTEGER, shell TEXT, session TEXT, cwd TEXT,
+  request TEXT, suggestion TEXT, tier INTEGER, attempts_json TEXT,
+  total_ms INTEGER, tokens_in INTEGER, tokens_out INTEGER, tokens_cached INTEGER,
+  validation_json TEXT, tags TEXT, outcome TEXT DEFAULT 'unknown'
+);
+```
+
+Outcome matching: each request carries history; the daemon matches the newest history entries against the session's previous unresolved suggestion (exact → `accepted`, normalized edit distance < 0.3 → `edited`, else `discarded`). Best effort; tune threshold with data.
+
+## 10. Testing & benchmarks
+
+- Unit: proto round trips, redactor fixtures, sanitizer, tokenizer/binary resolution, danger regexes.
+- Backend trait mocked for router tests: forced bad tier-0 answer → escalation (SPEC §9 acceptance).
+- Integration: daemon on a temp socket + mock backend; `ask` end to end.
+- Live tests behind `--ignored` / `just test-live` (need API key).
+- Benchmarks (`just bench`): `ask` round trip with a mock backend (hyperfine), warm Haiku p50/p95 over a fixed request set.
+
+## 11. Things we deliberately defer until we have usage data
+
+- auto-spawn vs service unit as the default
+- structured (tool use) vs plain-text output
+- whether `confidence` is worth emitting
+- alias/function discovery mechanism
+- stderr capture (skip in v0)
+- warm-up request at daemon start
