@@ -222,19 +222,33 @@ bind ctrl-g __shellllm_widget
 
 `$status` inside a bind function does not reliably reflect the last user command, hence the `fish_postexec` capture. Waiting indicator: set a "…" marker in the prompt / `commandline -f repaint` before the call (polish).
 
-### 8.2 nushell (riskiest — spike in M0)
+### 8.2 nushell (spiked: works)
 
-nu 0.117 has `commandline edit --replace`. Keybinding sketch:
+The integration uses `executehostcommand` + `commandline edit --replace` (nu ≥ 0.117). The binding calls a small widget, `__shellllm_widget`, defined in the `shellllm init nu` output:
 
 ```nu
 $env.config.keybindings ++= [{
   name: shellllm, modifier: control, keycode: char_g, mode: [emacs vi_insert vi_normal]
-  event: { send: executehostcommand,
-           cmd: "commandline edit --replace (history | last 10 | get command | str join (char nul) | shellllm ask --shell nu --shell-version (version | get version) --cwd $env.PWD --exit-code $env.LAST_EXIT_CODE --session $'nu:(($nu.pid))' -- (commandline))" }
+  event: { send: executehostcommand, cmd: "__shellllm_widget" }
 }]
 ```
 
-Questions the spike must answer: does `executehostcommand` preserve the buffer on error, does `LAST_EXIT_CODE` reflect the user's last command (not the hook), is `history` fast enough with a large sqlite history, what does the user see while blocked, and can `commandline set-prompt` show a waiting marker.
+The full snippet, with hooks and widget, is in [nu-spike.md](nu-spike.md#recommended-shellllm-init-nu).
+
+**Spike results** (sl-05n.10, pty-driven, details in [nu-spike.md](nu-spike.md)):
+- Buffer replacement works and the cursor ends at end of line.
+- `(commandline)` is the buffer at keypress time.
+- Host commands are not written to history, and the binding works in emacs and both vi modes.
+- `history | last 10` takes about 4 ms (plaintext, 10k entries) or about 0.35 ms (sqlite, even at 100k). It is oldest-first, so the widget reverses it for `--history-stdin`.
+- NULs reach stdin intact.
+
+The sketch needed four changes:
+- **`$env.LAST_EXIT_CODE` is reset by every host command.** A second press would see 0. The widget therefore takes the exit code (and `--last-cmd`) from `pre_execution`/`pre_prompt` hooks that ignore the widget's own runs.
+- **Errors need `try { … | complete }`.** Without it, a missing binary or Ctrl-C dumps a miette error.
+- **Messages need surrounding newlines.** reedline's redraw erases a bare `print -e`.
+- **`commandline set-prompt` can't show a waiting marker from a blocking host command.** A job can't edit the buffer either, so there is no async variant. The widget prints ` …` before blocking, and the redraw clears it.
+
+Two open items for `ask`: exit 130 silently on SIGINT, and consider flushing tty type-ahead before returning, since keys typed during the wait get appended to the suggestion.
 
 ### 8.3 Common
 
