@@ -32,12 +32,31 @@ pub fn runtime_dir() -> PathBuf {
     tmp.join(format!("{APP}-{}", uid()))
 }
 
+/// Overrides the socket path (tests, multiple daemons).
+pub const SOCKET_ENV: &str = "SHELLLLM_SOCKET";
+
 pub fn socket_path() -> PathBuf {
-    runtime_dir().join("sock")
+    env_dir(SOCKET_ENV).unwrap_or_else(|| runtime_dir().join("sock"))
 }
 
-pub fn spawn_lock_path() -> PathBuf {
-    runtime_dir().join("spawn.lock")
+/// `sockaddr_un.sun_path` is 104 bytes on macOS (108 on Linux), incl. the NUL.
+const SUN_PATH_MAX: usize = if cfg!(target_os = "macos") { 104 } else { 108 };
+
+/// Fail early with a readable message instead of the kernel's EINVAL.
+pub fn check_socket_path(p: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let len = p.as_os_str().as_bytes().len();
+    if len >= SUN_PATH_MAX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "socket path is {len} bytes, limit is {}: {} (set {SOCKET_ENV} to a shorter path)",
+                SUN_PATH_MAX - 1,
+                p.display()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 pub fn config_dir() -> PathBuf {
@@ -114,6 +133,13 @@ mod tests {
         ensure_private_dir(&d).unwrap();
         assert_eq!(fs::metadata(&d).unwrap().mode() & 0o777, 0o700);
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn long_socket_path_rejected() {
+        let long = PathBuf::from(format!("/tmp/{}/sock", "x".repeat(120)));
+        assert!(check_socket_path(&long).is_err());
+        assert!(check_socket_path(Path::new("/tmp/s/sock")).is_ok());
     }
 
     #[test]
