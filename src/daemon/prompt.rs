@@ -70,6 +70,11 @@ pub fn is_fix_mode(req: &Request) -> bool {
 }
 
 pub fn user_block(req: &Request, ctx: &ContextConfig) -> String {
+    user_block_with(req, ctx, "")
+}
+
+/// `dir` is the rendered daemon-side context (git, ls, tools).
+pub fn user_block_with(req: &Request, ctx: &ContextConfig, dir: &str) -> String {
     let mut s = String::new();
     s.push_str(&format!("shell: {}", req.shell.as_str()));
     if let Some(v) = &req.shell_version {
@@ -78,6 +83,7 @@ pub fn user_block(req: &Request, ctx: &ContextConfig) -> String {
     s.push('\n');
     s.push_str(&format!("os: {}\n", std::env::consts::OS));
     s.push_str(&format!("cwd: {}\n", req.cwd));
+    s.push_str(dir);
     if let Some(last) = req.last_cmd.as_deref().filter(|c| !c.trim().is_empty()) {
         s.push_str(&format!("last command: {last}\n"));
     }
@@ -99,10 +105,10 @@ pub fn user_block(req: &Request, ctx: &ContextConfig) -> String {
     s
 }
 
-pub fn build(req: &Request, ctx: &ContextConfig) -> Prompt {
+pub fn build(req: &Request, ctx: &ContextConfig, dir: &str) -> Prompt {
     Prompt {
         system: system_prompt(req.shell, ctx),
-        user: user_block(req, ctx),
+        user: user_block_with(req, ctx, dir),
     }
 }
 

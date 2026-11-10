@@ -14,6 +14,7 @@ use crate::validate::binaries::{Resolver, shell_builtins};
 use crate::validate::syntax::{self, Syntax};
 use crate::validate::{Verdict, danger};
 
+use super::context::ContextCache;
 use super::{prompt, redact};
 
 pub struct Router {
@@ -22,6 +23,7 @@ pub struct Router {
     ctx: ContextConfig,
     redact: bool,
     builtins: Mutex<HashMap<Shell, Arc<Vec<String>>>>,
+    dir_cache: ContextCache,
 }
 
 /// One tier's answer after sanitizing and validation.
@@ -40,6 +42,7 @@ impl Router {
             ctx: ContextConfig::default(),
             redact: true,
             builtins: Mutex::new(HashMap::new()),
+            dir_cache: ContextCache::default(),
         }
     }
 
@@ -129,7 +132,8 @@ impl Router {
     }
 
     pub async fn answer(&self, req: &Request) -> Response {
-        let base = prompt::build(req, &self.ctx);
+        let dir = self.dir_cache.get(Path::new(&req.cwd), &self.ctx).await;
+        let base = prompt::build(req, &self.ctx, &dir.render());
         if req.dry_run {
             return Response {
                 v: VERSION,

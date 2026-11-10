@@ -1,6 +1,7 @@
 //! The daemon: unix-socket listener that turns requests into commands.
 //! See docs/DESIGN.md §1.
 
+pub mod context;
 pub mod prompt;
 pub mod redact;
 pub mod router;
