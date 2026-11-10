@@ -23,14 +23,16 @@ One binary, two very different runtime profiles:
 3. spawn `shellllm daemon --detach` (`setsid`, stdio to the daemon log file),
 4. poll connect every 5 ms up to 300 ms, then send the request.
 
-The daemon removes a stale socket on start, exits on `SIGTERM`, and optionally after an idle timeout (config, default off). launchd/systemd units come in M6 for users who prefer them; auto-spawn stays as the fallback.
+The daemon removes a stale socket on start, exits on `SIGTERM`/`SIGINT`, ignores `SIGHUP`, and runs in its own process group so ^C or closing the spawning terminal doesn't kill it. If the spawned daemon exits during startup (e.g. no API key) `ask` reports it immediately instead of waiting out the 300 ms.
+
+**Measured (M0, release, macOS):** cold auto-spawn + request (dry-run) 23 ms; warm round trip p50 3.5 ms / p95 4.8 ms. First exec of a freshly built binary costs ~280 ms extra once (macOS scans new binaries). launchd/systemd units come in M6 for users who prefer them; auto-spawn stays as the fallback.
 
 ### 1.2 Paths
 
 | What | Path |
 |---|---|
 | runtime dir | `$XDG_RUNTIME_DIR/shellllm/` else `$TMPDIR/shellllm-$UID/` (macOS `TMPDIR` is per-user). Dir `0700`, socket `0600`. |
-| socket | `<runtime_dir>/sock` |
+| socket | `<runtime_dir>/sock`, override with `$SHELLLLM_SOCKET`. Must fit `sun_path` (103 bytes on macOS) — checked up front with a readable error. |
 | config | `$XDG_CONFIG_HOME/shellllm/config.toml` (default `~/.config/...`, also on macOS) |
 | log db | `$XDG_DATA_HOME/shellllm/log.db` (default `~/.local/share/...`) |
 | daemon log | `$XDG_STATE_HOME/shellllm/daemon.log` |
@@ -72,10 +74,13 @@ Newline-delimited JSON over the unix socket, one request → one response per co
 `ask` builds the request from flags + stdin (so widgets don't have to emit JSON — painful in fish):
 
 ```
-shellllm ask --shell fish --shell-version V --cwd DIR --exit-code N [--last-cmd C] [--session S] [--dry-run] -- <buffer…>
-stdin: history entries, NUL-separated (optional)
+shellllm ask --shell fish --shell-version V --cwd DIR --exit-code N [--last-cmd C] [--session S]
+             [--history-stdin] [--history-max 10] [--dry-run] [--json] [--no-spawn] -- <buffer…>
+stdin (only with --history-stdin): history entries, NUL-separated, newest first (fish `history --null` order)
 stdout: the command only (exit 0) | nothing (exit 1, message on stderr)
 ```
+
+History on stdin is opt-in (`--history-stdin`) so `ask` never blocks reading a terminal it wasn't meant to read.
 
 `ask --json` prints the full response for debugging and tests.
 
@@ -125,8 +130,10 @@ struct ModelAnswer { command: String, needs_escalation: bool, note: Option<Strin
 ```
 
 - One `reqwest::Client` per backend instance, built at daemon start, `http2_prior_knowledge` off (ALPN negotiates), `pool_idle_timeout` long, TCP keepalive on. Optionally fire a cheap request at startup to warm TLS (config flag; measure whether it matters).
-- **Anthropic**: Messages API. System prompt as a content block with `cache_control: ephemeral`. Note min cacheable prefix length — if our static prompt is below it, caching is a no-op; measure and pad tool hints into the static part if worthwhile.
-- **Output format (provisional)**: M0 uses plain text + defensive fence stripping. M1 adds forced tool use (`tool_choice: {type: tool, name: "emit_command"}`) and we **measure** latency/quality vs plain text on the same request set before choosing a default (SPEC open q3). Both modes stay behind a config switch until then.
+- **Anthropic**: raw HTTP to the Messages API (there is no official Rust SDK), `anthropic-version: 2026-10-21`. That version rejects `temperature`/`top_p`/`top_k`, so we never send them. System prompt as a content block with `cache_control: ephemeral`; the minimum cacheable prefix on Haiku 5.5 / Sonnet 5.5 is 512 tokens, so our static prompt (+ hints) needs to clear that for caching to do anything — verify with `cache_read_input_tokens` (sl-4wn.7).
+- **Thinking per tier** (config `thinking`, `effort`): Haiku 5.5 tier sends `thinking: disabled` + `effort: low` (one-line answers, latency first). Sonnet 5.5 *rejects* `disabled`; leave it adaptive at `effort: low`, or `between_tools` to turn it off. Values are passed through as configured; which a model accepts is the model's business.
+- **Refusals**: `stop_reason: refusal` is surfaced as an error (with category) and escalates like any other backend failure.
+- **Output format (provisional)**: M0/M1 use plain text + defensive fence stripping. Forced tool use is **not an option**: Sonnet 5.5 (and Opus 5.5) return 400 for `tool_choice` `any`/`tool`. The structured alternative is `output_config.format` (JSON schema). Measure latency/quality vs plain text on the same request set before choosing a default (SPEC open q3, sl-4wn.6).
 - API key: `ANTHROPIC_API_KEY`, else file `~/.config/shellllm/anthropic.key` (must be `0600`, refuse otherwise). Keychain later if wanted.
 
 ## 5. Prompting
@@ -148,9 +155,10 @@ Pipeline runs after each tier's answer; each validator returns `Pass | Fail(reas
 
 ### 6.1 Syntax
 
-- fish: `fish --no-config -n -c <cmd>` (parse only).
-- nu: `nu --no-config-file -c 'nu-check --debug ...'` — or pass the command via a temp file; measure cost. nu startup is the expensive one; if it's > ~50 ms consider keeping a warm `nu` process or linking `nu-parser` (heavy, last resort).
-- bash/zsh: `bash -n -c` / `zsh -n -c`.
+- fish: `fish --no-config --no-execute -c <cmd>` — ~3 ms.
+- nu: command on stdin to `nu --no-config-file --stdin -c '$in | nu-check'`, which prints `true`/`false` — ~7 ms. Cheap enough that no warm nu process or `nu-parser` linking is needed.
+- bash/zsh: `bash --norc --noprofile -n -c` (~2 ms) / `zsh -f -n -c`.
+- A missing shell or a timeout (2 s) yields `Unknown`, which does not fail the answer. A test plants `touch <marker>` and asserts no shell creates it.
 
 Never run the command. Shelling out to `-n` is safe because it only parses; still pass the command as an argument/stdin, never interpolate it into another shell string.
 
@@ -172,11 +180,13 @@ Regex set (`rm -rf`, `dd of=`, `mkfs`, `> /dev/sd*`, `chmod -R`, `chown -R`, `cu
 
 ### 6.5 Escalation budget
 
-`max_tiers` = config tier count; `max_total_ms` (default 6000). If the budget is exhausted, return the best attempt (first that passed syntax, else last) with `error` set.
+`max_tiers` = config tier count; `max_total_ms` (default 6000), enforced as a timeout on each backend call with the remaining budget. If the budget is exhausted, return the best attempt (first that passed syntax, else the first rejected one) with `error` and `note` set. Auth failures (401/403, missing key) stop escalation — the next tier uses the same key.
 
 ## 7. Context & redaction
 
-Widget-side: buffer, cwd, exit code, last cmd, last N history, shell version, session id. Daemon-side (cached, per cwd with short TTL): `git rev-parse --abbrev-ref HEAD` + `git status --porcelain | head`, capped `ls`, tool inventory (config list ∩ `$PATH`, refreshed on `$PATH` change).
+Widget-side: buffer, cwd, exit code, last cmd, last N history, shell version, session id. Daemon-side (5 s per-cwd cache, 150 ms timeout per probe, collected concurrently): `git symbolic-ref --short HEAD` (works before the first commit; falls back to `rev-parse --short` for detached HEAD) + `git --no-optional-locks status --porcelain` count, `ls` capped at 40 names with dot-entries skipped, tool inventory (config list ∩ the daemon's `$PATH`). A cache miss costs ~40 ms in a small repo, mostly `git status`.
+
+Note: binary resolution and the tool inventory use the **daemon's** `$PATH`, inherited from whichever shell spawned it. Fine for one user with one PATH; revisit if it bites (widget could send `$PATH`).
 
 Redactor runs over the *assembled* user block (single choke point, so nothing bypasses it):
 
@@ -185,7 +195,7 @@ Redactor runs over the *assembled* user block (single choke point, so nothing by
 - `Authorization:` / `Cookie:` headers, `--password[= ]…`, `-p<inline>` for mysql-likes
 - high-entropy tokens ≥ 20 chars (Shannon entropy threshold, tune with fixtures)
 
-Replacement: `«redacted:kind»`. `--dry-run` returns the exact provider payload after redaction. Fixture-driven unit tests; acceptance test plants a fake secret in history.
+Replacement: `«redacted:kind»`; for headers, flags and variables the name survives and only the value is replaced (`DB_PASSWORD=«redacted:secret-var»`). Hex strings (SHAs, UUIDs) stay under the entropy threshold, and paths are exempt. The choke point is `Router::outgoing`, used by both real completions and `--dry-run` payloads. Fixture-driven unit tests; acceptance test (`tests/router.rs`) plants secrets in history and last_cmd and checks neither the backend nor the dry-run payload sees them.
 
 ## 8. Shell integrations
 
