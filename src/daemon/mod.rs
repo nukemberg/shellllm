@@ -2,6 +2,7 @@
 //! See docs/DESIGN.md §1.
 
 pub mod prompt;
+pub mod redact;
 pub mod router;
 
 use std::path::{Path, PathBuf};
@@ -109,7 +110,9 @@ pub fn build_router(cfg: &Config) -> Result<Router> {
             }
         }
     }
-    Ok(Router::new(tiers, cfg.router.clone()))
+    Ok(Router::new(tiers, cfg.router.clone())
+        .with_context(cfg.context.clone())
+        .with_redaction(cfg.privacy.redact))
 }
 
 /// Entry point for `shellllm daemon`.

@@ -107,7 +107,17 @@ Path(f"{record}.args").unlink()
 wait("PROMPT> ")
 fish.sendcontrol("g")
 time.sleep(0.4)
-check("empty buffer does not call ask", not Path(f"{record}.args").exists())
+check("empty buffer after success does not call ask", not Path(f"{record}.args").exists())
+
+# 5. empty buffer after a failure: fix mode
+fish.send("sh -c 'exit 4'\r")
+wait("PROMPT> ")
+fish.sendcontrol("g")
+fish.timeout = 0.2
+settle(0.6)
+fish.timeout = 5
+args = Path(f"{record}.args").read_text().splitlines() if Path(f"{record}.args").exists() else []
+check("empty buffer after failure calls ask (fix mode)", arg("--exit-code") == "4" if args else False, str(args))
 fish.send("exit\r")
 fish.close()
 sys.exit(1 if fails else 0)

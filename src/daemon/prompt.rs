@@ -1,10 +1,11 @@
 //! Prompt assembly. Static part is per dialect and cacheable; the user part
 //! carries the variable context. See docs/DESIGN.md §5.
 //!
-//! M0 deliberately omits history and last_cmd: they may hold secrets and must
-//! not leave the machine before the redactor exists (sl-15h.3).
+//! History and last_cmd may hold secrets: the router passes every prompt
+//! through `redact` (Router::outgoing) before it leaves the machine.
 
 use crate::backend::Prompt;
+use crate::config::ContextConfig;
 use crate::proto::{Request, Shell};
 
 const CONTRACT: &str = "\
@@ -40,17 +41,35 @@ Target shell: nushell (nu).
 const BASH: &str = "Target shell: bash.\n";
 const ZSH: &str = "Target shell: zsh.\n";
 
-pub fn system_prompt(shell: Shell) -> String {
+/// Static per shell + config, so it stays byte-identical and cacheable.
+pub fn system_prompt(shell: Shell, ctx: &ContextConfig) -> String {
     let dialect = match shell {
         Shell::Fish => FISH,
         Shell::Nu => NU,
         Shell::Bash => BASH,
         Shell::Zsh => ZSH,
     };
-    format!("{CONTRACT}\n{dialect}")
+    let mut s = format!("{CONTRACT}\n{dialect}");
+    if !ctx.hints.is_empty() {
+        s.push_str("\nUser preferences:\n");
+        for h in &ctx.hints {
+            s.push_str(&format!("- {h}\n"));
+        }
+    }
+    s
 }
 
-pub fn user_block(req: &Request) -> String {
+/// Empty buffer after a failed command means "fix the last command" (US4).
+pub fn is_fix_mode(req: &Request) -> bool {
+    req.buffer.trim().is_empty()
+        && req.exit_code.is_some_and(|c| c != 0)
+        && req
+            .last_cmd
+            .as_deref()
+            .is_some_and(|c| !c.trim().is_empty())
+}
+
+pub fn user_block(req: &Request, ctx: &ContextConfig) -> String {
     let mut s = String::new();
     s.push_str(&format!("shell: {}", req.shell.as_str()));
     if let Some(v) = &req.shell_version {
@@ -59,17 +78,31 @@ pub fn user_block(req: &Request) -> String {
     s.push('\n');
     s.push_str(&format!("os: {}\n", std::env::consts::OS));
     s.push_str(&format!("cwd: {}\n", req.cwd));
+    if let Some(last) = req.last_cmd.as_deref().filter(|c| !c.trim().is_empty()) {
+        s.push_str(&format!("last command: {last}\n"));
+    }
     if let Some(code) = req.exit_code {
         s.push_str(&format!("last exit code: {code}\n"));
     }
-    s.push_str(&format!("\nrequest: {}\n", req.buffer.trim()));
+    let n = ctx.history_lines.min(req.history.len());
+    if n > 0 {
+        s.push_str("recent history (oldest first):\n");
+        for h in &req.history[req.history.len() - n..] {
+            s.push_str(&format!("  {}\n", h.replace('\n', " ")));
+        }
+    }
+    if is_fix_mode(req) {
+        s.push_str("\nrequest: the last command failed; return a corrected command that does what it was meant to do.\n");
+    } else {
+        s.push_str(&format!("\nrequest: {}\n", req.buffer.trim()));
+    }
     s
 }
 
-pub fn build(req: &Request) -> Prompt {
+pub fn build(req: &Request, ctx: &ContextConfig) -> Prompt {
     Prompt {
-        system: system_prompt(req.shell),
-        user: user_block(req),
+        system: system_prompt(req.shell, ctx),
+        user: user_block(req, ctx),
     }
 }
 
@@ -89,29 +122,53 @@ mod tests {
     use super::*;
     use crate::proto::VERSION;
 
-    #[test]
-    fn user_block_excludes_history_until_redactor_exists() {
-        let req = Request {
+    fn req() -> Request {
+        Request {
             v: VERSION,
             shell: Shell::Fish,
             shell_version: None,
             buffer: "list big files".into(),
             cwd: "/tmp".into(),
             exit_code: Some(0),
-            last_cmd: Some("export TOKEN=sk-ant-secret".into()),
-            history: vec!["curl -H 'Authorization: Bearer xyz'".into()],
+            last_cmd: Some("git sttaus".into()),
+            history: (1..=15).map(|i| format!("cmd{i}")).collect(),
             known_names: None,
             session: None,
             dry_run: false,
-        };
-        let u = user_block(&req);
+        }
+    }
+
+    #[test]
+    fn user_block_has_capped_history() {
+        let u = user_block(&req(), &ContextConfig::default());
         assert!(u.contains("request: list big files"));
-        assert!(!u.contains("sk-ant") && !u.contains("Bearer"));
+        assert!(u.contains("cmd15") && u.contains("cmd6") && !u.contains("cmd5\n"));
+        assert!(u.contains("last command: git sttaus"));
+    }
+
+    #[test]
+    fn fix_mode() {
+        let mut r = req();
+        r.buffer = "  ".into();
+        assert!(!is_fix_mode(&r), "exit 0 is not fix mode");
+        r.exit_code = Some(1);
+        assert!(is_fix_mode(&r));
+        assert!(user_block(&r, &ContextConfig::default()).contains("last command failed"));
+    }
+
+    #[test]
+    fn hints_go_to_system_prompt() {
+        let ctx = ContextConfig {
+            hints: vec!["prefer fd over find".into()],
+            ..ContextConfig::default()
+        };
+        assert!(system_prompt(Shell::Fish, &ctx).contains("- prefer fd over find"));
     }
 
     #[test]
     fn system_prompt_is_stable_per_shell() {
-        assert_eq!(system_prompt(Shell::Nu), system_prompt(Shell::Nu));
-        assert_ne!(system_prompt(Shell::Nu), system_prompt(Shell::Fish));
+        let c = ContextConfig::default();
+        assert_eq!(system_prompt(Shell::Nu, &c), system_prompt(Shell::Nu, &c));
+        assert_ne!(system_prompt(Shell::Nu, &c), system_prompt(Shell::Fish, &c));
     }
 }

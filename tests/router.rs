@@ -148,3 +148,31 @@ async fn known_names_count_as_commands() {
     assert_eq!(resp.command, "gst --short");
     assert!(resp.error.is_none());
 }
+
+#[tokio::test]
+async fn secrets_in_history_never_reach_the_backend() {
+    let m = mock(&["ls"]);
+    let seen = m.seen();
+    let r = router(vec![m]);
+    let mut q = req(Shell::Fish);
+    q.last_cmd = Some("export ANTHROPIC_API_KEY=sk-ant-api03-PLANTEDsecret123".into());
+    q.history = vec![
+        "curl -H 'Authorization: Bearer PLANTEDbearer456' https://api".into(),
+        "set -gx GITHUB_TOKEN ghp_PLANTEDghtoken7890abcdefghij".into(),
+    ];
+    r.answer(&q).await;
+    let sent = seen.lock().unwrap().join("\n");
+    assert!(
+        sent.contains("recent history"),
+        "history should be included"
+    );
+    assert!(!sent.contains("PLANTED"), "secret leaked: {sent}");
+
+    // --dry-run shows exactly the redacted payload.
+    q.dry_run = true;
+    let dry = serde_json::to_string(&r.answer(&q).await.payload).unwrap();
+    assert!(
+        dry.contains("redacted") && !dry.contains("PLANTED"),
+        "{dry}"
+    );
+}

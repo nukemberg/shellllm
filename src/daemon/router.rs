@@ -6,19 +6,21 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::backend::{AnyBackend, Backend};
-use crate::config::RouterConfig;
+use crate::backend::{AnyBackend, Backend, Prompt};
+use crate::config::{ContextConfig, RouterConfig};
 use crate::proto::{Attempt, Request, Response, Shell, VERSION};
 use crate::sanitize::sanitize_command;
 use crate::validate::binaries::{Resolver, shell_builtins};
 use crate::validate::syntax::{self, Syntax};
 use crate::validate::{Verdict, danger};
 
-use super::prompt;
+use super::{prompt, redact};
 
 pub struct Router {
     tiers: Vec<AnyBackend>,
     cfg: RouterConfig,
+    ctx: ContextConfig,
+    redact: bool,
     builtins: Mutex<HashMap<Shell, Arc<Vec<String>>>>,
 }
 
@@ -35,7 +37,32 @@ impl Router {
         Router {
             tiers,
             cfg,
+            ctx: ContextConfig::default(),
+            redact: true,
             builtins: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn with_context(mut self, ctx: ContextConfig) -> Self {
+        self.ctx = ctx;
+        self
+    }
+
+    /// `privacy.redact`; on by default.
+    pub fn with_redaction(mut self, on: bool) -> Self {
+        self.redact = on;
+        self
+    }
+
+    /// The single choke point: every prompt sent to (or shown as) a provider
+    /// payload passes through here.
+    fn outgoing(&self, p: &Prompt) -> Prompt {
+        if !self.redact {
+            return p.clone();
+        }
+        Prompt {
+            system: redact::redact(&p.system),
+            user: redact::redact(&p.user),
         }
     }
 
@@ -102,11 +129,13 @@ impl Router {
     }
 
     pub async fn answer(&self, req: &Request) -> Response {
-        let base = prompt::build(req);
+        let base = prompt::build(req, &self.ctx);
         if req.dry_run {
             return Response {
                 v: VERSION,
-                payload: Some(serde_json::json!([self.tiers[0].payload(&base)])),
+                payload: Some(serde_json::json!([
+                    self.tiers[0].payload(&self.outgoing(&base))
+                ])),
                 ..Default::default()
             };
         }
@@ -122,7 +151,8 @@ impl Router {
                 break;
             };
             let t0 = Instant::now();
-            let result = tokio::time::timeout(remaining, backend.complete(&prompt)).await;
+            let sent = self.outgoing(&prompt);
+            let result = tokio::time::timeout(remaining, backend.complete(&sent)).await;
             let mut attempt = Attempt {
                 tier,
                 ms: 0,
