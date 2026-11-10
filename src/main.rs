@@ -45,9 +45,93 @@ enum Command {
         shell: Shell,
     },
     /// Show or summarize the suggestion log.
-    Log,
+    Log(LogArgs),
     /// Check config, API key, socket and installed tools.
     Doctor,
+}
+
+#[derive(clap::Args)]
+struct LogArgs {
+    /// Only entries newer than this: 30m, 12h, 7d.
+    #[arg(long, default_value = "30d")]
+    since: String,
+    /// Also list the N most recent requests.
+    #[arg(long, default_value_t = 0)]
+    recent: u32,
+    /// Delete every logged request.
+    #[arg(long)]
+    purge: bool,
+}
+
+fn parse_age(s: &str) -> Option<i64> {
+    let (n, unit) = s.split_at(s.len().checked_sub(1)?);
+    let n: i64 = n.parse().ok()?;
+    let mult = match unit {
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        "w" => 7 * 86400,
+        _ => return None,
+    };
+    Some(n * mult)
+}
+
+fn log_cmd(a: LogArgs) -> anyhow::Result<()> {
+    use shellllm::log;
+    let path = paths::log_db();
+    if !path.exists() {
+        println!("no log yet at {}", path.display());
+        return Ok(());
+    }
+    let c = log::open(&path)?;
+    if a.purge {
+        println!("purged {} requests", log::purge(&c)?);
+        return Ok(());
+    }
+    let age = parse_age(&a.since).ok_or_else(|| anyhow::anyhow!("bad --since {:?}", a.since))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs() as i64;
+    let s = log::summarize(&c, now - age)?;
+    let pct = |n: u64| {
+        if s.requests == 0 {
+            0.0
+        } else {
+            100.0 * n as f64 / s.requests as f64
+        }
+    };
+    println!("requests (last {}): {}", a.since, s.requests);
+    println!("answered: {} ({:.0}%)", s.answered, pct(s.answered));
+    for (tier, n) in &s.by_tier {
+        println!("  tier {tier}: {n} ({:.0}%)", pct(*n));
+    }
+    println!("escalated: {} ({:.0}%)", s.escalated, pct(s.escalated));
+    println!("latency p50/p95: {} / {} ms", s.p50_ms, s.p95_ms);
+    println!(
+        "outcome: accepted {} ({:.0}%), edited {} ({:.0}%), discarded {} ({:.0}%), unknown {}",
+        s.accepted,
+        pct(s.accepted),
+        s.edited,
+        pct(s.edited),
+        s.discarded,
+        pct(s.discarded),
+        s.unknown
+    );
+    println!(
+        "tokens: in {} out {} cached {}",
+        s.tokens_in, s.tokens_out, s.tokens_cached
+    );
+    if a.recent > 0 {
+        println!();
+        for r in log::recent(&c, a.recent)? {
+            let tier = r.tier.map_or("-".into(), |t| t.to_string());
+            println!(
+                "[t{tier} {:>5}ms {:<9}] {}  =>  {}",
+                r.total_ms, r.outcome, r.request, r.suggestion
+            );
+        }
+    }
+    Ok(())
 }
 
 #[derive(clap::Args)]
@@ -166,7 +250,14 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Command::Log | Command::Doctor => {
+        Command::Log(a) => match log_cmd(a) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("shellllm log: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Doctor => {
             eprintln!("shellllm: not implemented yet");
             ExitCode::FAILURE
         }

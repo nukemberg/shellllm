@@ -49,13 +49,21 @@ pub struct Request {
     pub dry_run: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Attempt {
     pub tier: usize,
     pub ms: u64,
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub tokens_in: u64,
+    #[serde(default)]
+    pub tokens_out: u64,
+    #[serde(default)]
+    pub tokens_cached: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -130,7 +138,8 @@ mod tests {
                 tier: 0,
                 ms: 600,
                 ok: true,
-                reason: None,
+                tokens_in: 120,
+                ..Default::default()
             }],
             tags: vec!["destructive".into()],
             ..Default::default()

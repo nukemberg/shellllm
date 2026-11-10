@@ -60,10 +60,14 @@ impl Backend for Mock {
                 usage: Usage::default(),
                 latency: self.delay,
             }),
-            Some(Err(message)) => Err(BackendError::Api {
-                status: 500,
-                message,
-            }),
+            // "401: ..." in a scripted error sets the status; default 500.
+            Some(Err(message)) => {
+                let status = message
+                    .split_once(':')
+                    .and_then(|(code, _)| code.trim().parse().ok())
+                    .unwrap_or(500);
+                Err(BackendError::Api { status, message })
+            }
             None => Err(BackendError::BadResponse("mock exhausted".into())),
         }
     }

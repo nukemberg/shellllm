@@ -176,3 +176,20 @@ async fn secrets_in_history_never_reach_the_backend() {
         "{dry}"
     );
 }
+
+#[tokio::test]
+async fn auth_error_does_not_escalate() {
+    let next = mock(&["ls"]);
+    let next_seen = next.seen();
+    let r = Router::new(
+        vec![
+            AnyBackend::Mock(Mock::new("a", vec![Err("401: invalid x-api-key".into())])),
+            AnyBackend::Mock(next),
+        ],
+        RouterConfig::default(),
+    );
+    let resp = r.answer(&req(Shell::Bash)).await;
+    assert_eq!(resp.attempts.len(), 1);
+    assert!(resp.error.unwrap().contains("401"));
+    assert!(next_seen.lock().unwrap().is_empty());
+}

@@ -124,7 +124,12 @@ pub fn run(socket: PathBuf) -> Result<()> {
         .build()?;
     rt.block_on(async {
         let cfg = Config::load(&crate::paths::config_file())?;
-        let router = Arc::new(build_router(&cfg)?);
+        let mut router = build_router(&cfg)?;
+        match crate::log::Logger::spawn(&crate::paths::log_db()) {
+            Ok(l) => router = router.with_logger(l),
+            Err(e) => eprintln!("suggestion log disabled: {e:#}"),
+        }
+        let router = Arc::new(router);
         let listener = bind(&socket)?;
         eprintln!(
             "shellllm daemon listening on {} ({} tiers)",

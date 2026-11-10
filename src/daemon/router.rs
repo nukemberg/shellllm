@@ -6,8 +6,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::backend::{AnyBackend, Backend, Prompt};
+use crate::backend::{AnyBackend, Backend, BackendError, Prompt};
 use crate::config::{ContextConfig, RouterConfig};
+use crate::log::Logger;
 use crate::proto::{Attempt, Request, Response, Shell, VERSION};
 use crate::sanitize::sanitize_command;
 use crate::validate::binaries::{Resolver, shell_builtins};
@@ -24,6 +25,7 @@ pub struct Router {
     redact: bool,
     builtins: Mutex<HashMap<Shell, Arc<Vec<String>>>>,
     dir_cache: ContextCache,
+    logger: Option<Logger>,
 }
 
 /// One tier's answer after sanitizing and validation.
@@ -43,7 +45,13 @@ impl Router {
             redact: true,
             builtins: Mutex::new(HashMap::new()),
             dir_cache: ContextCache::default(),
+            logger: None,
         }
+    }
+
+    pub fn with_logger(mut self, logger: Logger) -> Self {
+        self.logger = Some(logger);
+        self
     }
 
     pub fn with_context(mut self, ctx: ContextConfig) -> Self {
@@ -132,6 +140,14 @@ impl Router {
     }
 
     pub async fn answer(&self, req: &Request) -> Response {
+        let resp = self.answer_unlogged(req).await;
+        if let Some(l) = &self.logger {
+            l.log(req, &resp);
+        }
+        resp
+    }
+
+    async fn answer_unlogged(&self, req: &Request) -> Response {
         let dir = self.dir_cache.get(Path::new(&req.cwd), &self.ctx).await;
         let base = prompt::build(req, &self.ctx, &dir.render());
         if req.dry_run {
@@ -159,14 +175,29 @@ impl Router {
             let result = tokio::time::timeout(remaining, backend.complete(&sent)).await;
             let mut attempt = Attempt {
                 tier,
-                ms: 0,
-                ok: false,
-                reason: None,
+                model: Some(backend.name().to_string()),
+                ..Default::default()
             };
+            // Auth failures won't get better on the next tier (same key).
+            let mut fatal = false;
             let outcome = match result {
                 Err(_) => Err("time budget exhausted".to_string()),
-                Ok(Err(e)) => Err(e.to_string()),
-                Ok(Ok(c)) => self.validate(req, &c.raw).await,
+                Ok(Err(e)) => {
+                    fatal = matches!(
+                        e,
+                        BackendError::Api {
+                            status: 401 | 403,
+                            ..
+                        } | BackendError::NoKey(_)
+                    );
+                    Err(e.to_string())
+                }
+                Ok(Ok(c)) => {
+                    attempt.tokens_in = c.usage.input_tokens + c.usage.cache_write_tokens;
+                    attempt.tokens_out = c.usage.output_tokens;
+                    attempt.tokens_cached = c.usage.cache_read_tokens;
+                    self.validate(req, &c.raw).await
+                }
             };
             attempt.ms = t0.elapsed().as_millis() as u64;
             match outcome {
@@ -199,6 +230,9 @@ impl Router {
                 Err(reason) => attempt.reason = Some(reason),
             }
             attempts.push(attempt);
+            if fatal {
+                break;
+            }
         }
 
         let summary = attempts
