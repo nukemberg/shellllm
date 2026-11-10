@@ -52,3 +52,32 @@ pub trait Backend: Send + Sync {
     /// Exact JSON body that would be sent, for `--dry-run`.
     fn payload(&self, prompt: &Prompt) -> serde_json::Value;
 }
+
+/// Enum dispatch over concrete backends (the trait isn't object-safe).
+pub enum AnyBackend {
+    Anthropic(anthropic::Anthropic),
+    Mock(mock::Mock),
+}
+
+impl Backend for AnyBackend {
+    fn name(&self) -> &str {
+        match self {
+            AnyBackend::Anthropic(b) => b.name(),
+            AnyBackend::Mock(b) => b.name(),
+        }
+    }
+
+    async fn complete(&self, prompt: &Prompt) -> Result<Completion, BackendError> {
+        match self {
+            AnyBackend::Anthropic(b) => b.complete(prompt).await,
+            AnyBackend::Mock(b) => b.complete(prompt).await,
+        }
+    }
+
+    fn payload(&self, prompt: &Prompt) -> serde_json::Value {
+        match self {
+            AnyBackend::Anthropic(b) => b.payload(prompt),
+            AnyBackend::Mock(b) => b.payload(prompt),
+        }
+    }
+}

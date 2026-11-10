@@ -1,0 +1,150 @@
+//! Tier routing, validation and escalation with scripted backends.
+
+use std::time::Duration;
+
+use shellllm::backend::AnyBackend;
+use shellllm::backend::mock::Mock;
+use shellllm::config::RouterConfig;
+use shellllm::daemon::Router;
+use shellllm::proto::{Request, Shell, VERSION};
+
+fn req(shell: Shell) -> Request {
+    Request {
+        v: VERSION,
+        shell,
+        shell_version: None,
+        buffer: "list files".into(),
+        cwd: "/tmp".into(),
+        exit_code: None,
+        last_cmd: None,
+        history: vec![],
+        known_names: None,
+        session: None,
+        dry_run: false,
+    }
+}
+
+fn mock(answers: &[&str]) -> Mock {
+    Mock::new("m", answers.iter().map(|a| Ok(a.to_string())).collect())
+}
+
+fn router(tiers: Vec<Mock>) -> Router {
+    Router::new(
+        tiers.into_iter().map(AnyBackend::Mock).collect(),
+        RouterConfig::default(),
+    )
+}
+
+#[tokio::test]
+async fn unknown_binary_escalates_to_next_tier() {
+    let t1 = mock(&["ls -la"]);
+    let seen = t1.seen();
+    let r = router(vec![mock(&["fdd -e rs"]), t1]);
+    let resp = r.answer(&req(Shell::Bash)).await;
+    assert_eq!(resp.command, "ls -la");
+    assert_eq!(resp.tier, Some(1));
+    assert_eq!(resp.attempts.len(), 2);
+    assert!(!resp.attempts[0].ok && resp.attempts[1].ok);
+    assert!(
+        resp.attempts[0]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("command not found: fdd")
+    );
+    assert!(resp.error.is_none());
+    // Escalation prompt carries the rejected answer and the reason.
+    let p = &seen.lock().unwrap()[0];
+    assert!(p.contains("rejected: fdd -e rs") && p.contains("command not found: fdd"));
+}
+
+#[tokio::test]
+async fn syntax_error_escalates() {
+    if std::process::Command::new("fish")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return; // no fish: syntax check is Unknown and passes
+    }
+    let r = router(vec![mock(&["echo (date"]), mock(&["echo (date)"])]);
+    let resp = r.answer(&req(Shell::Fish)).await;
+    assert_eq!(resp.command, "echo (date)");
+    assert_eq!(resp.tier, Some(1));
+    assert!(
+        resp.attempts[0]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("syntax")
+    );
+}
+
+#[tokio::test]
+async fn all_tiers_fail_returns_best_effort() {
+    // tier 0 parses but has an unknown binary; tier 1 doesn't even parse.
+    let r = router(vec![mock(&["fdd x"]), mock(&["ls |"])]);
+    let resp = r.answer(&req(Shell::Bash)).await;
+    assert_eq!(resp.command, "fdd x");
+    assert_eq!(resp.tier, Some(0));
+    assert!(resp.error.is_some() && resp.note.is_some());
+    assert_eq!(resp.attempts.len(), 2);
+}
+
+#[tokio::test]
+async fn backend_errors_escalate_and_report() {
+    let r = Router::new(
+        vec![
+            AnyBackend::Mock(Mock::new("a", vec![Err("overloaded".into())])),
+            AnyBackend::Mock(mock(&["ls"])),
+        ],
+        RouterConfig::default(),
+    );
+    let resp = r.answer(&req(Shell::Bash)).await;
+    assert_eq!(resp.command, "ls");
+    assert!(
+        resp.attempts[0]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("overloaded")
+    );
+}
+
+#[tokio::test]
+async fn time_budget_stops_escalation() {
+    let slow = mock(&["fdd"]).with_delay(Duration::from_millis(300));
+    let never = mock(&["ls"]);
+    let never_seen = never.seen();
+    let r = Router::new(
+        vec![AnyBackend::Mock(slow), AnyBackend::Mock(never)],
+        RouterConfig {
+            max_total_ms: 100,
+            ..RouterConfig::default()
+        },
+    );
+    let resp = r.answer(&req(Shell::Bash)).await;
+    assert!(resp.command.is_empty());
+    assert_eq!(resp.attempts.len(), 1);
+    assert!(resp.error.unwrap().contains("budget"));
+    assert!(never_seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn destructive_is_tagged_not_escalated() {
+    let r = router(vec![mock(&["rm -rf build"]), mock(&["ls"])]);
+    let resp = r.answer(&req(Shell::Bash)).await;
+    assert_eq!(resp.command, "rm -rf build");
+    assert_eq!(resp.tier, Some(0));
+    assert_eq!(resp.tags, vec!["destructive"]);
+}
+
+#[tokio::test]
+async fn known_names_count_as_commands() {
+    let r = router(vec![mock(&["gst --short"])]);
+    let mut q = req(Shell::Fish);
+    q.known_names = Some(vec!["gst".into()]);
+    let resp = r.answer(&q).await;
+    assert_eq!(resp.command, "gst --short");
+    assert!(resp.error.is_none());
+}

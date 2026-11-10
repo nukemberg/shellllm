@@ -73,6 +73,17 @@ pub fn build(req: &Request) -> Prompt {
     }
 }
 
+/// Escalation prompt: same request plus the rejected attempt and why.
+pub fn with_rejection(base: &Prompt, rejected: &str, reason: &str) -> Prompt {
+    Prompt {
+        system: base.system.clone(),
+        user: format!(
+            "{}\nA previous answer was rejected by validation.\nrejected: {rejected}\nreason: {reason}\nReturn a corrected command.\n",
+            base.user
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,6 +1,6 @@
 //! Scripted backend for tests: returns queued answers in order.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::json;
@@ -10,6 +10,7 @@ use super::{Backend, BackendError, Completion, Prompt, Usage};
 pub struct Mock {
     name: String,
     answers: Mutex<Vec<Result<String, String>>>,
+    seen: Arc<Mutex<Vec<String>>>,
     pub delay: Duration,
 }
 
@@ -21,8 +22,20 @@ impl Mock {
         Mock {
             name: name.into(),
             answers: Mutex::new(answers),
+            seen: Arc::default(),
             delay: Duration::ZERO,
         }
+    }
+
+    pub fn with_delay(mut self, d: Duration) -> Self {
+        self.delay = d;
+        self
+    }
+
+    /// User prompts this mock received, shared so tests can read them after
+    /// the mock moved into a router.
+    pub fn seen(&self) -> Arc<Mutex<Vec<String>>> {
+        self.seen.clone()
     }
 }
 
@@ -35,7 +48,8 @@ impl Backend for Mock {
         json!({"mock": self.name, "system": prompt.system, "user": prompt.user})
     }
 
-    async fn complete(&self, _prompt: &Prompt) -> Result<Completion, BackendError> {
+    async fn complete(&self, prompt: &Prompt) -> Result<Completion, BackendError> {
+        self.seen.lock().unwrap().push(prompt.user.clone());
         if !self.delay.is_zero() {
             tokio::time::sleep(self.delay).await;
         }

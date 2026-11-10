@@ -19,19 +19,23 @@ pub struct AnthropicConfig {
     pub max_tokens: u32,
     /// `output_config.effort`; `None` leaves the model default.
     pub effort: Option<String>,
-    /// Send `thinking: {type: disabled}`. Only valid on models that accept it
-    /// (e.g. Haiku 5.5 at effort <= high); fastest for one-line answers.
-    pub disable_thinking: bool,
+    /// `thinking.type` to send ("disabled", "adaptive", "between_tools");
+    /// `None` leaves the model default. Which values a model accepts varies:
+    /// Haiku 5.5 takes "disabled" at effort <= high, Sonnet 5.5 rejects
+    /// "disabled" but takes "between_tools".
+    pub thinking: Option<String>,
     pub base_url: String,
 }
 
 impl AnthropicConfig {
+    pub const DEFAULT_BASE_URL: &str = DEFAULT_BASE_URL;
+
     pub fn haiku() -> Self {
         AnthropicConfig {
             model: "claude-haiku-5-5".into(),
             max_tokens: 1024,
             effort: Some("low".into()),
-            disable_thinking: true,
+            thinking: Some("disabled".into()),
             base_url: DEFAULT_BASE_URL.into(),
         }
     }
@@ -183,8 +187,8 @@ impl Backend for Anthropic {
             }],
             "messages": [{"role": "user", "content": prompt.user}],
         });
-        if self.cfg.disable_thinking {
-            body["thinking"] = json!({"type": "disabled"});
+        if let Some(t) = &self.cfg.thinking {
+            body["thinking"] = json!({"type": t});
         }
         if let Some(e) = &self.cfg.effort {
             body["output_config"] = json!({"effort": e});

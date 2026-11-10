@@ -3,7 +3,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use shellllm::backend::AnyBackend;
 use shellllm::backend::mock::Mock;
+use shellllm::config::RouterConfig;
+use shellllm::daemon::Router;
 use shellllm::proto::{Request, Shell, VERSION};
 use shellllm::{client, daemon};
 
@@ -39,7 +42,10 @@ where
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(daemon::serve(
         listener,
-        Arc::new(Mock::new("mock", answers)),
+        Arc::new(Router::new(
+            vec![AnyBackend::Mock(Mock::new("mock", answers))],
+            RouterConfig::default(),
+        )),
         async {
             rx.await.ok();
         },
@@ -54,11 +60,11 @@ where
 
 #[tokio::test]
 async fn returns_sanitized_command() {
-    let resp = with_daemon("ok", vec![Ok("```fish\nfd -S +100m\n```".into())], |s| {
+    let resp = with_daemon("ok", vec![Ok("```fish\nls -S | head\n```".into())], |s| {
         client::ask(&request("big files"), &s, false).unwrap()
     })
     .await;
-    assert_eq!(resp.command, "fd -S +100m");
+    assert_eq!(resp.command, "ls -S | head");
     assert_eq!(resp.tier, Some(0));
     assert!(resp.error.is_none());
 }

@@ -2,18 +2,19 @@
 //! See docs/DESIGN.md §1.
 
 pub mod prompt;
+pub mod router;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
 
 use anyhow::{Context, Result};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
-use crate::backend::Backend;
-use crate::proto::{Attempt, Request, Response, VERSION};
-use crate::sanitize::sanitize_command;
+use crate::backend::AnyBackend;
+use crate::config::Config;
+use crate::proto::{Request, Response, Shell, VERSION};
+pub use router::Router;
 
 /// Max request line size; anything bigger is a misbehaving client.
 const MAX_REQUEST: usize = 1 << 20;
@@ -37,9 +38,9 @@ pub fn bind(socket: &Path) -> Result<UnixListener> {
 }
 
 /// Accept connections until `shutdown` resolves.
-pub async fn serve<B: Backend + 'static>(
+pub async fn serve(
     listener: UnixListener,
-    backend: Arc<B>,
+    router: Arc<Router>,
     shutdown: impl std::future::Future<Output = ()>,
 ) {
     tokio::pin!(shutdown);
@@ -48,9 +49,9 @@ pub async fn serve<B: Backend + 'static>(
             _ = &mut shutdown => break,
             conn = listener.accept() => match conn {
                 Ok((stream, _)) => {
-                    let b = backend.clone();
+                    let r = router.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = handle_conn(stream, b).await {
+                        if let Err(e) = handle_conn(stream, r).await {
                             eprintln!("connection error: {e:#}");
                         }
                     });
@@ -61,7 +62,7 @@ pub async fn serve<B: Backend + 'static>(
     }
 }
 
-async fn handle_conn<B: Backend>(stream: UnixStream, backend: Arc<B>) -> Result<()> {
+async fn handle_conn(stream: UnixStream, router: Arc<Router>) -> Result<()> {
     let (rd, mut wr) = stream.into_split();
     let mut line = String::new();
     let n = BufReader::new(rd.take(MAX_REQUEST as u64))
@@ -74,7 +75,7 @@ async fn handle_conn<B: Backend>(stream: UnixStream, backend: Arc<B>) -> Result<
         Ok(req) if req.v != VERSION => {
             Response::error(format!("protocol version {} not supported", req.v))
         }
-        Ok(req) => answer(&req, backend.as_ref()).await,
+        Ok(req) => router.answer(&req).await,
         Err(e) => Response::error(format!("bad request: {e}")),
     };
     let mut out = serde_json::to_vec(&resp)?;
@@ -84,70 +85,56 @@ async fn handle_conn<B: Backend>(stream: UnixStream, backend: Arc<B>) -> Result<
     Ok(())
 }
 
-/// One request → one response. M0: single tier, no validation beyond sanitize.
-pub async fn answer<B: Backend>(req: &Request, backend: &B) -> Response {
-    let prompt = prompt::build(req);
-    if req.dry_run {
-        return Response {
-            v: VERSION,
-            payload: Some(serde_json::json!([backend.payload(&prompt)])),
-            ..Default::default()
-        };
+/// Build the tier list from config.
+pub fn build_router(cfg: &Config) -> Result<Router> {
+    use crate::backend::anthropic::{Anthropic, AnthropicConfig, load_api_key};
+    use crate::config::BackendKind;
+    let key_file = crate::paths::config_dir().join("anthropic.key");
+    let mut tiers = Vec::new();
+    for t in &cfg.tiers {
+        match t.backend {
+            BackendKind::Anthropic => {
+                let key = load_api_key(&key_file)?;
+                let ac = AnthropicConfig {
+                    model: t.model.clone(),
+                    max_tokens: t.max_tokens,
+                    effort: t.effort.clone(),
+                    thinking: t.thinking.clone(),
+                    base_url: t
+                        .base_url
+                        .clone()
+                        .unwrap_or_else(|| AnthropicConfig::DEFAULT_BASE_URL.into()),
+                };
+                tiers.push(AnyBackend::Anthropic(Anthropic::new(ac, key)?));
+            }
+        }
     }
-    let start = Instant::now();
-    let result = backend.complete(&prompt).await;
-    let ms = start.elapsed().as_millis() as u64;
-    match result {
-        Ok(c) => match sanitize_command(&c.raw) {
-            Ok(command) => Response {
-                v: VERSION,
-                command,
-                tier: Some(0),
-                attempts: vec![Attempt {
-                    tier: 0,
-                    ms,
-                    ok: true,
-                    reason: None,
-                }],
-                ..Default::default()
-            },
-            Err(e) => Response {
-                attempts: vec![Attempt {
-                    tier: 0,
-                    ms,
-                    ok: false,
-                    reason: Some(e.to_string()),
-                }],
-                ..Response::error(e.to_string())
-            },
-        },
-        Err(e) => Response {
-            attempts: vec![Attempt {
-                tier: 0,
-                ms,
-                ok: false,
-                reason: Some(e.to_string()),
-            }],
-            ..Response::error(e.to_string())
-        },
-    }
+    Ok(Router::new(tiers, cfg.router.clone()))
 }
 
 /// Entry point for `shellllm daemon`.
 pub fn run(socket: PathBuf) -> Result<()> {
-    use crate::backend::anthropic::{Anthropic, AnthropicConfig, load_api_key};
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
     rt.block_on(async {
-        let key = load_api_key(&crate::paths::config_dir().join("anthropic.key"))?;
-        let backend = Arc::new(Anthropic::new(AnthropicConfig::haiku(), key)?);
+        let cfg = Config::load(&crate::paths::config_file())?;
+        let router = Arc::new(build_router(&cfg)?);
         let listener = bind(&socket)?;
-        eprintln!("shellllm daemon listening on {}", socket.display());
-        let warm = backend.clone();
-        tokio::spawn(async move { warm.warm_up().await });
-        serve(listener, backend, shutdown_signal()).await;
+        eprintln!(
+            "shellllm daemon listening on {} ({} tiers)",
+            socket.display(),
+            cfg.tiers.len()
+        );
+        let warm = router.clone();
+        tokio::spawn(async move {
+            if let AnyBackend::Anthropic(a) = warm.first_tier() {
+                a.warm_up().await;
+            }
+            warm.prewarm(&[Shell::Fish, Shell::Nu]).await;
+        });
+        serve(listener, router, shutdown_signal()).await;
         std::fs::remove_file(&socket).ok();
         eprintln!("shellllm daemon stopped");
         Ok(())
