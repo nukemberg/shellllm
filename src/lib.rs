@@ -6,3 +6,4 @@ pub mod daemon;
 pub mod paths;
 pub mod proto;
 pub mod sanitize;
+pub mod validate;
