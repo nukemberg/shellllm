@@ -13,6 +13,11 @@ test:
 test-live:
     cargo test -- --ignored
 
+# shell widget tests in a real pty (fish), against a stub shellllm
+test-shell:
+    cargo build -q
+    uv run -q tests/shell/fish_widget.py target/debug/shellllm
+
 lint:
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings

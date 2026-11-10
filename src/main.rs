@@ -156,7 +156,17 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Command::Init { .. } | Command::Log | Command::Doctor => {
+        Command::Init { shell } => match shell {
+            Shell::Fish => {
+                print!("{}", include_str!("shells/shellllm.fish"));
+                ExitCode::SUCCESS
+            }
+            _ => {
+                eprintln!("shellllm: init for this shell is not implemented yet");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Log | Command::Doctor => {
             eprintln!("shellllm: not implemented yet");
             ExitCode::FAILURE
         }
