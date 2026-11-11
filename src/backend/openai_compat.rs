@@ -17,6 +17,8 @@ pub struct OpenAiCompatConfig {
     pub temperature: Option<f64>,
     /// Env var holding a bearer token, for hosted OpenAI-compatible endpoints.
     pub api_key_env: Option<String>,
+    /// Or a 0600 file holding it (checked if the env var is unset).
+    pub api_key_file: Option<std::path::PathBuf>,
     /// Merged into the request body as-is, e.g.
     /// `{chat_template_kwargs = {enable_thinking = false}}` for Qwen3 on llama.cpp.
     pub extra: Option<Value>,
@@ -24,6 +26,7 @@ pub struct OpenAiCompatConfig {
 
 pub struct OpenAiCompat {
     cfg: OpenAiCompatConfig,
+    key: Option<String>,
     http: reqwest::Client,
 }
 
@@ -34,7 +37,24 @@ impl OpenAiCompat {
             .timeout(Duration::from_secs(60))
             .pool_idle_timeout(Duration::from_secs(300))
             .build()?;
-        Ok(OpenAiCompat { cfg, http })
+        let mut key = cfg
+            .api_key_env
+            .as_deref()
+            .and_then(|v| std::env::var(v).ok())
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty());
+        if key.is_none()
+            && let Some(f) = &cfg.api_key_file
+        {
+            key = super::auth::read_key_file(f)?;
+            if key.is_none() {
+                return Err(BackendError::NoKey(format!(
+                    "{} is missing or empty",
+                    f.display()
+                )));
+            }
+        }
+        Ok(OpenAiCompat { cfg, key, http })
     }
 }
 
@@ -108,9 +128,7 @@ impl Backend for OpenAiCompat {
                 self.cfg.base_url.trim_end_matches('/')
             ))
             .json(&self.payload(prompt));
-        if let Some(var) = &self.cfg.api_key_env
-            && let Ok(k) = std::env::var(var)
-        {
+        if let Some(k) = &self.key {
             rb = rb.bearer_auth(k);
         }
         let resp = rb.send().await?;
@@ -162,6 +180,7 @@ mod tests {
             max_tokens: 256,
             temperature: Some(0.0),
             api_key_env: None,
+            api_key_file: None,
             extra: Some(json!({"chat_template_kwargs": {"enable_thinking": false}})),
         })
         .unwrap();

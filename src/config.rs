@@ -45,6 +45,9 @@ pub struct TierConfig {
     /// openai-compat: env var with a bearer token for hosted endpoints.
     #[serde(default)]
     pub api_key_env: Option<String>,
+    /// openai-compat: 0600 file with the token (`~/` expanded), used if the env var is unset.
+    #[serde(default)]
+    pub api_key_file: Option<String>,
     /// openai-compat: merged into the request body, e.g.
     /// `extra = { chat_template_kwargs = { enable_thinking = false } }`
     #[serde(default)]
@@ -172,6 +175,7 @@ impl TierConfig {
             output: OutputMode::Text,
             temperature: None,
             api_key_env: None,
+            api_key_file: None,
             extra: None,
         }
     }
@@ -238,7 +242,11 @@ impl Config {
                     }
                 }
                 BackendKind::Anthropic => {
-                    if t.temperature.is_some() || t.extra.is_some() || t.api_key_env.is_some() {
+                    if t.temperature.is_some()
+                        || t.extra.is_some()
+                        || t.api_key_env.is_some()
+                        || t.api_key_file.is_some()
+                    {
                         bail!("tier {i}: temperature/extra/api_key_env are openai-compat only");
                     }
                 }

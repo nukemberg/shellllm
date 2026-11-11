@@ -129,6 +129,12 @@ pub fn build_router(cfg: &Config) -> Result<Router> {
                         max_tokens: t.max_tokens,
                         temperature: t.temperature,
                         api_key_env: t.api_key_env.clone(),
+                        api_key_file: t.api_key_file.as_deref().map(|f| {
+                            match (f.strip_prefix("~/"), std::env::var_os("HOME")) {
+                                (Some(rest), Some(h)) => std::path::PathBuf::from(h).join(rest),
+                                _ => std::path::PathBuf::from(f),
+                            }
+                        }),
                         extra: t.extra.clone(),
                     },
                 )?));
