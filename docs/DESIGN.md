@@ -288,3 +288,24 @@ Outcome matching: each request carries history; the daemon matches the newest hi
 - alias/function discovery mechanism
 - stderr capture (skip in v0)
 - warm-up request at daemon start
+
+## 12. Eval results (2026-11-11)
+
+`bench/eval.py`: 30 requests (15 fish, 15 nu) in a fixed fixture repo, one single-tier daemon per config, nothing executed; answers graded blind by Opus 5.5 (0 wrong / 1 caveat / 2 correct), all configs' answers for a case graded together. Local models via llama.cpp 0.9.0 on an M4 Pro (24 GB), Q8, `temperature 0`.
+
+| config | score | correct | wrong | valid | p50 ms | p95 ms |
+|---|---|---|---|---|---|---|
+| haiku-5.5 text (default) | 95% | 28/30 | 1 | 30/30 | 985 | 1232 |
+| haiku-5.5 json | 98% | 29/30 | 0 | 30/30 | 1225 | 1880 |
+| sonnet-5.5 text | 95% | 28/30 | 1 | 29/30 | 1390 | 1960 |
+| qwen3-4b-instruct-2507 (local) | 28% | 8/30 | 21 | 21/30 | 457 | 1247 |
+| qwen3-8b, no-think (local) | 53% | 14/29 | 12 | 27/30 | 694 | 1459 |
+| qwen3-4b → haiku | 58% | 17/30 | 12 | 30/30 | 630 | 1848 |
+| qwen3-8b → haiku | 62% | 17/30 | 10 | 30/30 | 698 | 1778 |
+
+Findings:
+- **Haiku plain text stays the default.** JSON mode is within noise on accuracy (one case) and costs ~240 ms p50; it stays opt-in. Sonnet is no better on this set and slower; it's the escalation tier, not tier 0.
+- **Local Qwen (4B/8B) is fast but not usable yet**, standalone or as tier 0. Their failures are mostly *semantic* — invented flags (`fd -size`, `string replace --in-place`), wrong nu columns (`ps | where memory`), bash `do` in fish — and the validators can only catch syntax and unknown binaries, so most wrong answers pass and never escalate. A local-first cascade saves ~300 ms p50 but drops accuracy from 95% to ~60%.
+- What would change that: a stronger local model (e.g. Qwen3-Coder-30B-A3B needs ~19 GB, too tight on 24 GB), or validators that check flags against `--help`/man pages. Neither is worth it now; revisit with usage data from the log.
+- Prompt work moved Haiku's nu score from 80% to 100% (open auto-parses, insert vs update, text output of externals, `uniq --count`). One nu example overlaps an eval case, so part of that gain is taught to the test.
+- The 30-case set is small: ±1 case is noise, and the judge itself varies by ~1 case between runs.

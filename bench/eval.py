@@ -107,9 +107,11 @@ def run(name, config):
     out = []
     for shell, text in CASES:
         ms, r = ask(shell, text)
-        a = (r.get("attempts") or [{}])[0]
-        rec = {"shell": shell, "request": text, "command": r.get("command", ""), "valid": bool(a.get("ok")),
-               "reason": a.get("reason"), "error": r.get("error"), "wall_ms": round(ms), "model_ms": a.get("ms"),
+        attempts = r.get("attempts") or [{}]
+        rec = {"shell": shell, "request": text, "command": r.get("command", ""),
+               "valid": any(a.get("ok") for a in attempts), "tier": r.get("tier"), "attempts": len(attempts),
+               "reason": " | ".join(a["reason"] for a in attempts if a.get("reason")) or None,
+               "error": r.get("error"), "wall_ms": round(ms), "model_ms": sum(a.get("ms") or 0 for a in attempts),
                "tags": r.get("tags", [])}
         out.append(rec)
         flag = "ok " if rec["valid"] else "BAD"
@@ -164,7 +166,12 @@ def judge(names):
     runs = [json.loads((RESULTS / f"{n}.json").read_text()) for n in names]
     client = anthropic.Anthropic()
     ctx = fixture_context()
-    tools = "installed tools: fd rg jq bat eza sd fzf delta ast-grep gh dust tokei hyperfine uv just ffmpeg"
+    # Same inventory the daemon reports: config DEFAULT_TOOLS filtered by PATH.
+    import re
+    import shutil
+    src = (ROOT / "src" / "config.rs").read_text()
+    tool_names = re.findall(r'"([\w.-]+)"', src[src.index("DEFAULT_TOOLS"):src.index("];", src.index("DEFAULT_TOOLS"))])
+    tools = "installed tools: " + " ".join(t for t in tool_names if shutil.which(t))
 
     def grade_case(i):
         shell, text = CASES[i]
@@ -220,8 +227,10 @@ def report():
         score = 100 * sum(g) / (2 * len(g)) if g else 0
         fs = 100 * sum(by_shell["fish"]) / (2 * len(by_shell["fish"])) if by_shell["fish"] else 0
         ns = 100 * sum(by_shell["nu"]) / (2 * len(by_shell["nu"])) if by_shell["nu"] else 0
+        esc = sum(1 for r in recs if r.get("attempts", 1) > 1)
         print(f"{n:22} {score:5.0f}% {g.count(2):5}/{len(g):<2} {g.count(0):6} "
-              f"{sum(r['valid'] for r in recs):3}/{len(recs):<2} {pct(lat, .5):7.0f} {pct(lat, .95):7.0f}   {fs:3.0f}% / {ns:3.0f}%")
+              f"{sum(r['valid'] for r in recs):3}/{len(recs):<2} {pct(lat, .5):7.0f} {pct(lat, .95):7.0f}   {fs:3.0f}% / {ns:3.0f}%"
+              + (f"   escalated {esc}" if esc else ""))
 
 
 if __name__ == "__main__":

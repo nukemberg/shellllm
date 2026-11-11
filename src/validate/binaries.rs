@@ -20,10 +20,7 @@ const PREFIX_WORDS: &[&str] = &[
     "command",
     "builtin",
     "exec",
-    "then",
-    "do",
     "else",
-    "elif",
     "!",
     "sudo",
     "doas",
@@ -37,10 +34,14 @@ const PREFIX_WORDS: &[&str] = &[
     "xargs",
     "begin",
 ];
+/// POSIX-family keywords. In fish/nu they're ordinary words, so e.g. a bash
+/// `do` inside a fish loop surfaces as "command not found: do".
+const POSIX_PREFIX_WORDS: &[&str] = &["then", "do", "elif"];
+const POSIX_SKIP_WORDS: &[&str] = &["fi", "done", "esac", "[[", "]]"];
 /// Stage-starting words that are syntax, not commands; skip the whole stage.
 const SKIP_WORDS: &[&str] = &[
-    "end", "fi", "done", "esac", "for", "case", "switch", "function", "select", "in", "def", "let",
-    "mut", "const", "{", "}", "[[", "]]", "[", "return", "break", "continue",
+    "end", "for", "case", "switch", "function", "select", "in", "def", "let", "mut", "const", "{",
+    "}", "[", "return", "break", "continue",
 ];
 
 /// Split a command line into the first word of every pipeline/sequence stage,
@@ -124,14 +125,15 @@ pub fn command_words(cmd: &str, shell: Shell) -> Vec<String> {
         let mut words = stage.into_iter().peekable();
         while let Some(w) = words.next() {
             let bare = w.trim_start_matches('^');
-            if SKIP_WORDS.contains(&bare) {
+            let posix = matches!(shell, Shell::Bash | Shell::Zsh);
+            if SKIP_WORDS.contains(&bare) || (posix && POSIX_SKIP_WORDS.contains(&bare)) {
                 break;
             }
             // VAR=value prefix assignments.
             if is_assignment(bare) {
                 continue;
             }
-            if PREFIX_WORDS.contains(&bare) {
+            if PREFIX_WORDS.contains(&bare) || (posix && POSIX_PREFIX_WORDS.contains(&bare)) {
                 // Skip option flags of prefix commands (`sudo -u x`, `timeout 5`).
                 while let Some(n) = words
                     .next_if(|n| n.starts_with('-') || n.parse::<f64>().is_ok() || is_assignment(n))
@@ -329,6 +331,18 @@ mod tests {
         assert_eq!(
             words("if test -d x; then ls x; fi", Shell::Bash),
             ["test", "ls"]
+        );
+    }
+
+    #[test]
+    fn bash_keywords_are_commands_in_fish() {
+        assert_eq!(
+            words("rg x | while read -r f; do echo $f; end", Shell::Fish),
+            ["rg", "read", "do"]
+        );
+        assert_eq!(
+            words("rg x | while read -r f; do echo $f; done", Shell::Bash),
+            ["rg", "read", "echo"]
         );
     }
 
