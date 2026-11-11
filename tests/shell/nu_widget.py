@@ -142,6 +142,49 @@ typed("keep me")
 key("\x07", 1.0)
 check("failure keeps the buffer", buffer() == "keep me")
 
+mode.write_text("ok")
+key("\x15", 0.3)
+
+# `?? request`: answer lands in the next prompt's buffer
+n = len(calls())
+typed("?? find big files")
+key("\r", 1.2)
+args = calls()[-1][0] if len(calls()) > n else []
+check("?? passes the request", args[args.index("--") + 1:] == ["find big files"] if "--" in args else False, str(args))
+check("?? fills the next buffer", buffer() == "ls | where size > 1mb")
+
+# `??` alone after a failure: fix mode for the command before it
+key("\x15", 0.3)
+typed("^sh -c 'exit 6'")
+key("\r", 1.0)
+typed("??")
+key("\r", 1.2)
+args = calls()[-1][0]
+check("?? alone = fix mode", arg(args, "--exit-code") == "6" and arg(args, "--last-cmd") == "^sh -c 'exit 6'", str(args))
+
+# unknown command, opt-in
+key("\x15", 0.3)
+typed("$env.SHELLLLM_NOT_FOUND = true")
+key("\r", 0.8)
+n = len(calls())
+typed("fdd -x rs")
+key("\r", 1.5)
+args = calls()[-1][0] if len(calls()) > n else []
+check("not-found asks with failed line", arg(args, "--exit-code") == "127" and arg(args, "--last-cmd") == "fdd -x rs", str(args))
+n = len(calls())
+key("\x07", 1.0)
+check("Ctrl-G inserts suggestion with no new request", len(calls()) == n, f"{len(calls())} vs {n}")
+check("inserted suggestion in buffer", buffer() == "ls | where size > 1mb")
+
+# off: no request
+key("\x15", 0.3)
+typed("$env.SHELLLLM_NOT_FOUND = false")
+key("\r", 0.8)
+n = len(calls())
+typed("fdd -y")
+key("\r", 1.2)
+check("not-found off: no request", len(calls()) == n)
+
 nu.sendcontrol("d")
 nu.close(force=True)
 sys.exit(1 if fails else 0)

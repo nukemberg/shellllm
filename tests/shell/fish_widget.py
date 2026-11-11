@@ -27,6 +27,7 @@ record = tmp / "record"
 stub = bindir / "shellllm"
 stub.write_text(f"""#!/bin/sh
 printf '%s\\n' "$@" > {record}.args
+echo call >> {record}.count
 cat > {record}.stdin
 echo 'fd -t f -S +100m'
 """)
@@ -118,6 +119,72 @@ settle(0.6)
 fish.timeout = 5
 args = Path(f"{record}.args").read_text().splitlines() if Path(f"{record}.args").exists() else []
 check("empty buffer after failure calls ask (fix mode)", arg("--exit-code") == "4" if args else False, str(args))
+
+def calls():
+    p = Path(f"{record}.count")
+    return len(p.read_text().splitlines()) if p.exists() else 0
+
+
+def echo_buffer():
+    """Show the current buffer via echo, never running it."""
+    fish.send(" MARK")
+    fish.sendcontrol("a")
+    fish.send("echo GOT(echo :) ")
+    fish.send("\r")
+    return wait(r"GOT: ([^\x1b\r\n]*)").group(1).strip()
+
+
+# 6. `?? request` puts the answer in the next prompt's buffer
+fish.sendcontrol("u")  # step 5 left its suggestion in the buffer
+settle(0.3)
+fish.send("?? find big files\r")
+fish.timeout = 0.2
+settle(1.0)
+fish.timeout = 5
+args = Path(f"{record}.args").read_text().splitlines()
+check("?? passes the request", args[args.index("--") + 1:] == ["find", "big", "files"], str(args))
+check("?? fills the next buffer", echo_buffer() == "fd -t f -S +100m MARK")
+
+# 7. `??` alone after a failure: fix mode for the command before it
+wait("PROMPT> ")
+fish.send("sh -c 'exit 5'\r")
+wait("PROMPT> ")
+fish.send("??\r")
+fish.timeout = 0.2
+settle(1.0)
+fish.timeout = 5
+args = Path(f"{record}.args").read_text().splitlines()
+check("?? alone = fix mode", arg("--exit-code") == "5" and arg("--last-cmd") == "sh -c 'exit 5'", str(args))
+fish.sendcontrol("u")
+
+# 8. unknown command, opt-in: suggestion printed, Ctrl-G inserts it without a new request
+fish.send("set -g shellllm_not_found 1\r")
+wait("PROMPT> ")
+fish.send("fdd -x rs\r")
+m = wait(r"shellllm: ([^\x1b\r\n]*)\x1b")
+check("not-found suggestion printed", m.group(1).strip() == "fd -t f -S +100m", m.group(1))
+args = Path(f"{record}.args").read_text().splitlines()
+check("not-found sends failed line", arg("--exit-code") == "127" and arg("--last-cmd") == "fdd -x rs", str(args))
+n = calls()
+wait("PROMPT> ")
+fish.sendcontrol("g")
+fish.timeout = 0.2
+settle(0.6)
+fish.timeout = 5
+check("Ctrl-G inserts suggestion with no new request", calls() == n, f"{calls()} vs {n}")
+check("inserted suggestion in buffer", echo_buffer() == "fd -t f -S +100m MARK")
+
+# 9. opt-out: no request on unknown command
+fish.send("set -e shellllm_not_found\r")
+wait("PROMPT> ")
+n = calls()
+fish.send("fdd -y\r")
+wait("PROMPT> ")
+fish.timeout = 0.2
+settle(0.6)
+fish.timeout = 5
+check("not-found off by default: no request", calls() == n)
+
 fish.send("exit\r")
 fish.close()
 sys.exit(1 if fails else 0)
