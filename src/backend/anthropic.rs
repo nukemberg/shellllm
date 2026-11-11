@@ -1,13 +1,12 @@
 //! Anthropic Messages API over raw HTTP (no official Rust SDK).
 
-use std::fs;
-use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::auth::Auth;
 use super::{Backend, BackendError, Completion, Prompt, Usage};
 
 const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
@@ -43,57 +42,44 @@ impl AnthropicConfig {
 
 pub struct Anthropic {
     cfg: AnthropicConfig,
-    key: String,
+    auth: Arc<Auth>,
     http: reqwest::Client,
 }
 
-/// API key from `ANTHROPIC_API_KEY`, else a key file that must be mode 0600 (or stricter).
-pub fn load_api_key(key_file: &Path) -> Result<String, BackendError> {
-    if let Ok(k) = std::env::var("ANTHROPIC_API_KEY")
-        && !k.trim().is_empty()
-    {
-        return Ok(k.trim().to_string());
-    }
-    let meta = fs::metadata(key_file).map_err(|_| {
-        BackendError::NoKey(format!(
-            "set ANTHROPIC_API_KEY or write the key to {}",
-            key_file.display()
-        ))
-    })?;
-    if meta.mode() & 0o077 != 0 {
-        return Err(BackendError::NoKey(format!(
-            "{} must not be readable by group/others (chmod 600)",
-            key_file.display()
-        )));
-    }
-    let k = fs::read_to_string(key_file)
-        .map_err(|e| BackendError::NoKey(format!("{}: {e}", key_file.display())))?;
-    Ok(k.trim().to_string())
-}
-
 impl Anthropic {
-    pub fn new(cfg: AnthropicConfig, key: String) -> Result<Self, BackendError> {
+    pub fn new(cfg: AnthropicConfig, auth: Arc<Auth>) -> Result<Self, BackendError> {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30))
             .pool_idle_timeout(Duration::from_secs(300))
             .tcp_keepalive(Duration::from_secs(30))
             .build()?;
-        Ok(Anthropic { cfg, key, http })
+        Ok(Anthropic { cfg, auth, http })
     }
 
     /// Open the TLS/HTTP2 connection ahead of the first real request.
     pub async fn warm_up(&self) {
-        let _ = self
+        let rb = self
             .http
             .get(format!(
                 "{}/v1/models/{}",
                 self.cfg.base_url, self.cfg.model
             ))
-            .header("x-api-key", &self.key)
+            .header("anthropic-version", API_VERSION);
+        if let Ok(rb) = self.auth.apply(rb).await {
+            let _ = rb.send().await;
+        }
+    }
+
+    async fn post(&self, prompt: &Prompt) -> Result<(reqwest::StatusCode, String), BackendError> {
+        let rb = self
+            .http
+            .post(format!("{}/v1/messages", self.cfg.base_url))
             .header("anthropic-version", API_VERSION)
-            .send()
-            .await;
+            .json(&self.payload(prompt));
+        let resp = self.auth.apply(rb).await?.send().await?;
+        let status = resp.status();
+        Ok((status, resp.text().await?))
     }
 }
 
@@ -198,16 +184,12 @@ impl Backend for Anthropic {
 
     async fn complete(&self, prompt: &Prompt) -> Result<Completion, BackendError> {
         let start = Instant::now();
-        let resp = self
-            .http
-            .post(format!("{}/v1/messages", self.cfg.base_url))
-            .header("x-api-key", &self.key)
-            .header("anthropic-version", API_VERSION)
-            .json(&self.payload(prompt))
-            .send()
-            .await?;
-        let status = resp.status();
-        let body = resp.text().await?;
+        let (mut status, mut body) = self.post(prompt).await?;
+        // OAuth tokens expire; a 401 with a refreshable source gets one retry.
+        if status == reqwest::StatusCode::UNAUTHORIZED && self.auth.is_refreshable() {
+            self.auth.invalidate();
+            (status, body) = self.post(prompt).await?;
+        }
         if !status.is_success() {
             let message = serde_json::from_str::<ApiError>(&body)
                 .map(|e| e.error.message)
@@ -231,7 +213,7 @@ mod tests {
     use super::*;
 
     fn backend() -> Anthropic {
-        Anthropic::new(AnthropicConfig::haiku(), "k".into()).unwrap()
+        Anthropic::new(AnthropicConfig::haiku(), Arc::new(Auth::ApiKey("k".into()))).unwrap()
     }
 
     #[test]
@@ -265,27 +247,12 @@ mod tests {
         assert!(matches!(parse_response(body), Err(BackendError::Refusal(c)) if c == "cyber"));
     }
 
-    #[test]
-    fn rejects_lax_key_file() {
-        use std::os::unix::fs::PermissionsExt;
-        // Env key takes precedence over the file, so the file path is untestable then.
-        if std::env::var_os("ANTHROPIC_API_KEY").is_some() {
-            return;
-        }
-        let p = std::env::temp_dir().join(format!("shellllm-key-{}", std::process::id()));
-        fs::write(&p, "sk-test\n").unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(matches!(load_api_key(&p), Err(BackendError::NoKey(_))));
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(load_api_key(&p).unwrap(), "sk-test");
-        fs::remove_file(p).unwrap();
-    }
-
     #[tokio::test]
-    #[ignore = "live API call; needs ANTHROPIC_API_KEY"]
+    #[ignore = "live API call; needs credentials (env, key file or ant)"]
     async fn live_haiku() {
-        let key = load_api_key(Path::new("/nonexistent")).unwrap();
-        let b = Anthropic::new(AnthropicConfig::haiku(), key).unwrap();
+        let auth = Auth::resolve(&crate::paths::config_dir().join("anthropic.key")).unwrap();
+        eprintln!("auth source: {}", auth.source());
+        let b = Anthropic::new(AnthropicConfig::haiku(), Arc::new(auth)).unwrap();
         let c = b
             .complete(&Prompt {
                 system: "Reply with exactly one fish shell command, no prose.".into(),

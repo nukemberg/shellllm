@@ -1,6 +1,7 @@
 //! Model backends. See docs/DESIGN.md §4.
 
 pub mod anthropic;
+pub mod auth;
 pub mod mock;
 
 use std::time::Duration;

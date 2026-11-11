@@ -89,14 +89,24 @@ async fn handle_conn(stream: UnixStream, router: Arc<Router>) -> Result<()> {
 
 /// Build the tier list from config.
 pub fn build_router(cfg: &Config) -> Result<Router> {
-    use crate::backend::anthropic::{Anthropic, AnthropicConfig, load_api_key};
+    use crate::backend::anthropic::{Anthropic, AnthropicConfig};
+    use crate::backend::auth::Auth;
     use crate::config::BackendKind;
     let key_file = crate::paths::config_dir().join("anthropic.key");
     let mut tiers = Vec::new();
+    let mut auth: Option<Arc<Auth>> = None;
     for t in &cfg.tiers {
         match t.backend {
             BackendKind::Anthropic => {
-                let key = load_api_key(&key_file)?;
+                let a = match &auth {
+                    Some(a) => a.clone(),
+                    None => {
+                        let a = Arc::new(Auth::resolve(&key_file)?);
+                        eprintln!("anthropic credentials: {}", a.source());
+                        auth = Some(a.clone());
+                        a
+                    }
+                };
                 let ac = AnthropicConfig {
                     model: t.model.clone(),
                     max_tokens: t.max_tokens,
@@ -107,7 +117,7 @@ pub fn build_router(cfg: &Config) -> Result<Router> {
                         .clone()
                         .unwrap_or_else(|| AnthropicConfig::DEFAULT_BASE_URL.into()),
                 };
-                tiers.push(AnyBackend::Anthropic(Anthropic::new(ac, key)?));
+                tiers.push(AnyBackend::Anthropic(Anthropic::new(ac, a)?));
             }
         }
     }
