@@ -25,7 +25,8 @@ Output contract:
 
 const FISH: &str = "\
 Target shell: fish.
-- Command substitution is (cmd) or $(cmd); never backticks.
+- Command substitution is (cmd) or $(cmd); never backticks. Never wrap the whole command in parentheses:
+  `(cmd)` in command position is a fish syntax error.
 - Chain with `; and` / `; or` / `;`, or `&&` / `||`. No `[[ ]]`; use `test`.
 - Variables: `set -l name value`, export with `set -x`. One-off env: `env VAR=value cmd` or `VAR=value cmd`.
 - No heredocs; pipe printf/echo into the command. No `$?`; use `$status`.
@@ -48,10 +49,18 @@ Target shell: nushell (nu).
 - Run an external that shadows a built-in with ^, e.g. ^ls -la, ^find. Externals' text output: `lines`, `parse`, `from json`.
 - No bash syntax: no $(...), no backticks, no `export`, no `[[ ]]`, no heredocs, no `2>/dev/null`
   (use `| complete` or `o+e>|`).
+- `open` already parses json/csv/toml/yaml by extension: `open data.json | where age > 30`, never `| from json` after it.
+  `save out.csv` converts by extension too.
+- New columns: `insert`/`upsert` (`update` only changes an existing column). Counting values: `uniq --count`.
+- Columns exist only on structured data. Output of external commands (^git, fd, ...) is text: use `lines`/`parse`
+  or prefer the built-in (`ls **/*.rs` instead of `fd -e rs`).
+- `ls` lists directories too; add `where type == file` when the request says files.
 Examples:
   request: biggest 5 files here -> ls | where type == file | sort-by size --reverse | first 5
   request: env vars containing PATH -> $env | transpose name value | where name =~ PATH
   request: total size of the downloads folder -> ls -a ~/Downloads | get size | math sum
+  request: count files by extension -> ls | where type == file | get name | path parse | get extension | uniq --count
+  request: add a column with each file's extension -> ls | insert ext {|f| $f.name | path parse | get extension }
 ";
 
 const BASH: &str = "Target shell: bash.\n";

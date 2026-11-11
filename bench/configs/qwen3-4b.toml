@@ -1,0 +1,6 @@
+[[tier]]
+backend = "openai-compat"
+base_url = "http://127.0.0.1:8081"
+model = "qwen3-4b-instruct-2507"
+temperature = 0.0
+max_tokens = 256

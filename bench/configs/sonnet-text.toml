@@ -1,0 +1,5 @@
+[[tier]]
+backend = "anthropic"
+model = "claude-sonnet-5-5"
+effort = "low"
+max_tokens = 4096

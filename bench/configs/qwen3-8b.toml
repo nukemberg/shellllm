@@ -1,0 +1,7 @@
+[[tier]]
+backend = "openai-compat"
+base_url = "http://127.0.0.1:8082"
+model = "qwen3-8b"
+temperature = 0.0
+max_tokens = 256
+extra = { chat_template_kwargs = { enable_thinking = false } }

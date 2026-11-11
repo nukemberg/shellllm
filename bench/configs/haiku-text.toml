@@ -1,0 +1,5 @@
+[[tier]]
+backend = "anthropic"
+model = "claude-haiku-5-5"
+effort = "low"
+thinking = "disabled"
