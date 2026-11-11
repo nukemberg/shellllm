@@ -309,3 +309,26 @@ Findings:
 - What would change that: a stronger local model (e.g. Qwen3-Coder-30B-A3B needs ~19 GB, too tight on 24 GB), or validators that check flags against `--help`/man pages. Neither is worth it now; revisit with usage data from the log.
 - Prompt work moved Haiku's nu score from 80% to 100% (open auto-parses, insert vs update, text output of externals, `uniq --count`). One nu example overlaps an eval case, so part of that gain is taught to the test.
 - The 30-case set is small: ±1 case is noise, and the judge itself varies by ~1 case between runs.
+
+### 12.1 Hosted cheap models via OpenRouter (2026-11-11)
+
+Same eval, 13 configs judged together. OpenRouter configs use `provider.sort = "latency"` and `data_collection = "deny"` (only providers that don't retain/train on prompts), reasoning off where the model allows it (low effort for GLM-5.3, MiniMax, gpt-oss, north-mini-code, which can't disable it). Prices are per million input/output tokens.
+
+| config | $ in/out | score | correct | wrong | valid | p50 ms | p95 ms |
+|---|---|---|---|---|---|---|---|
+| haiku-5.5 (reference) | 0.10/0.50 | 95% | 28 | 1 | 30 | 985 | 1232 |
+| sonnet-5.5 (reference) | 2/10 | 95% | 28 | 1 | 29 | 1390 | 1960 |
+| **deepseek-v4.1-flash** | 0.05/0.57 | **95%** | 27 | **0** | 30 | **383** | **660** |
+| glm-5.3-flash (low reasoning) | 0.04/0.08 | 87% | 24 | 2 | 29 | 1299 | 2437 |
+| gpt-oss-120b (low reasoning) | 0.15/0.60 | 83% | 22 | 2 | 29 | 774 | 1144 |
+| minimax-m3.1-flash (low reasoning) | 0.07/0.30 | 82% | 23 | 4 | 30 | 936 | 2611 |
+| gemini-3.1-flash-lite | 0.25/1.50 | 70% | 19 | 7 | 30 | 630 | 827 |
+| qwen3-coder-30b-a3b | 0.15/0.60 | 68% | 18 | 7 | 28 | 1098 | 2151 |
+| mistral-small-2603 | 0.15/0.60 | 67% | 17 | 7 | 28 | 556 | 811 |
+| qwen3.7-flash | 0.03/0.13 | 43%* | 12 | 16 | 17 | 792 | 1263 |
+| north-mini-code (free) | 0 | 47%* | 12 | 14 | 20 | 3017 | 6069 |
+| qwen3-8b local (reference) | 0 | 52% | 14 | 13 | 27 | 694 | 1459 |
+
+\* mostly availability, not quality: qwen3.7-flash had 11/30 upstream 429s even with pacing; north-mini-code hit the 6 s budget 7 times. Free Gemma 4 (26B-A4B, 31B) failed 30/30 with 429s (upstream limits and OpenRouter's daily free cap); free Nemotron has no endpoint that doesn't train on prompts. **Free tiers are not usable for an interactive tool.**
+
+**DeepSeek V4.1 Flash matches Haiku's accuracy at ~2.5x lower latency**, confirmed on a second run (p50 544 / p95 859 ms, 30/30 valid, 23/30 answers identical to run 1). A `deepseek → haiku` cascade (`bench/configs/deepseek+haiku.toml`) ran p50 518 / p95 789 ms with zero escalations. Trade-offs vs. Haiku as default: needs an OpenRouter key (Haiku works with `ant` login), and prompts go to a third-party router and whichever non-retaining provider serves DeepSeek.

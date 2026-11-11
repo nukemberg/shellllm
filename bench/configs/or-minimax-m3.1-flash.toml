@@ -5,5 +5,5 @@ model = "minimax/minimax-m3.1-flash"
 api_key_env = "OPENROUTER_API_KEY"
 api_key_file = "~/.config/shellllm/openrouter.key"
 temperature = 0.0
-max_tokens = 512
-extra = { provider = { sort = "latency", data_collection = "deny" }, reasoning = { enabled = false } }
+max_tokens = 2048
+extra = { provider = { sort = "latency", data_collection = "deny" }, reasoning = { effort = "low", exclude = true } }

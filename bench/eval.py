@@ -105,7 +105,9 @@ def run(name, config):
     ms, r = ask("fish", "list files")  # spawn daemon, warm connections/model
     print(f"[{name}] warm-up {ms:.0f} ms: {r.get('command') or r.get('error')}")
     out = []
+    delay = float(os.environ.get("SL_EVAL_DELAY", "0"))  # free tiers: ~20 req/min
     for shell, text in CASES:
+        time.sleep(delay)
         ms, r = ask(shell, text)
         attempts = r.get("attempts") or [{}]
         rec = {"shell": shell, "request": text, "command": r.get("command", ""),
