@@ -9,33 +9,49 @@ use crate::config::ContextConfig;
 use crate::proto::{Request, Shell};
 
 const CONTRACT: &str = "\
-You translate a natural-language request into exactly one shell command.
+You translate a natural-language request into exactly one shell command line.
 
 Output contract:
 - Reply with the command only, on a single line. No prose, no explanation, no markdown, no code fences.
-- If the request cannot be done in one line, chain steps with the shell's own operators.
+- If the request needs several steps, chain them on one line with the shell's own operators.
 - If the request is already a command, return it fixed or unchanged.
 - Prefer safe, non-destructive variants. Never add sudo unless asked.
-- Use only tools that are commonly installed unless the context lists others.
+- Use tools from the \"installed tools\" context line when they fit better than POSIX classics
+  (e.g. fd over find, rg over grep, eza over ls, jq for JSON). Otherwise use tools that ship with the OS.
+- The context (cwd, files, git branch, history, last command) is there to make the command fit;
+  use real file names from it instead of placeholders when the request refers to them.
+- When the request is ambiguous, pick the most common interpretation; don't ask questions.
 ";
 
 const FISH: &str = "\
 Target shell: fish.
 - Command substitution is (cmd) or $(cmd); never backticks.
-- Use `and` / `or` / `;` or `&&` / `||`; no `[[ ]]`, use `test`.
-- Variables: set -l name value; no `VAR=value cmd` exports with `export`, use `env VAR=value cmd` or `set -x`.
-- No heredocs; use printf or echo piped into the command.
-- Loops: for x in (cmd); ...; end
+- Chain with `; and` / `; or` / `;`, or `&&` / `||`. No `[[ ]]`; use `test`.
+- Variables: `set -l name value`, export with `set -x`. One-off env: `env VAR=value cmd` or `VAR=value cmd`.
+- No heredocs; pipe printf/echo into the command. No `$?`; use `$status`.
+- Loops and conditionals end with `end`: `for f in *.log; gzip $f; end`, `if test -d build; rm -r build; end`.
+- String/path helpers: `string replace`, `string split`, `path change-extension .jpg $f`, `path basename`.
+Examples:
+  request: delete all .orig files under here -> fd -e orig -X rm
+  request: rename every .jpeg to .jpg -> for f in *.jpeg; mv $f (path change-extension .jpg $f); end
+  request: show which process uses port 3000 -> lsof -nP -iTCP:3000 -sTCP:LISTEN
 ";
 
 const NU: &str = "\
 Target shell: nushell (nu).
-- Prefer nushell built-ins over external tools: ls, open, where, select, sort-by, get, each, str, path, http get, from/to json.
-- Data is structured: filter with `where size > 1mb`, `where modified > ((date now) - 7day)`.
-- Command chaining is `;` or `and`/`or` between booleans; there is no `&&` / `||` in nu before 0.100 semantics, use `;` to sequence.
-- Substitution is (cmd); string interpolation is $\"text ($var)\".
-- Run an external that shadows a built-in with ^, e.g. ^ls, ^find.
-- No bash syntax: no $(...), no backticks, no `export`, no `[[ ]]`, no heredocs.
+- Prefer nushell built-ins over external tools: ls, open, save, where, select, sort-by, get, each, first, last,
+  group-by, math sum, str, path, http get, from/to json|csv|yaml, ps, sys, date now.
+- Data is structured tables: filter with `where size > 1mb`, `where modified > ((date now) - 7day)`,
+  `where type == dir`. Durations: 1hr, 7day; sizes: 10kb, 1gb.
+- Sequence with `;`. Boolean `and`/`or` only inside expressions. No `&&`/`||`.
+- Substitution is (cmd); string interpolation is $\"text ($var)\". Closures: {|row| $row.name }.
+- Run an external that shadows a built-in with ^, e.g. ^ls -la, ^find. Externals' text output: `lines`, `parse`, `from json`.
+- No bash syntax: no $(...), no backticks, no `export`, no `[[ ]]`, no heredocs, no `2>/dev/null`
+  (use `| complete` or `o+e>|`).
+Examples:
+  request: biggest 5 files here -> ls | where type == file | sort-by size --reverse | first 5
+  request: env vars containing PATH -> $env | transpose name value | where name =~ PATH
+  request: total size of the downloads folder -> ls -a ~/Downloads | get size | math sum
 ";
 
 const BASH: &str = "Target shell: bash.\n";

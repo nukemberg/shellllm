@@ -34,7 +34,8 @@ pub fn strip_fences(s: &str) -> &str {
 
 /// Remove ANSI escape sequences and control characters; reject multi-line output.
 pub fn sanitize_command(raw: &str) -> Result<String, SanitizeError> {
-    let s = strip_fences(raw);
+    let joined = join_continuations(strip_fences(raw))?;
+    let s = joined.as_str();
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
@@ -52,6 +53,35 @@ pub fn sanitize_command(raw: &str) -> Result<String, SanitizeError> {
     let out = out.trim().to_string();
     if out.is_empty() {
         return Err(SanitizeError::Empty);
+    }
+    Ok(out)
+}
+
+/// Models sometimes wrap a long pipeline over several lines. Rejoin lines that
+/// continue a pipeline (`|` at the start or end) or end in a backslash; any
+/// other line break means several commands, which we reject.
+fn join_continuations(s: &str) -> Result<String, SanitizeError> {
+    let lines: Vec<&str> = s
+        .split(['\n', '\r'])
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let mut out = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            let prev = lines[i - 1];
+            let continues = line.starts_with('|') || prev.ends_with('|') || prev.ends_with('\\');
+            // `||` at a line start is a boolean chain, not a pipe.
+            if !continues || line.starts_with("||") {
+                return Err(SanitizeError::MultiLine);
+            }
+            if out.ends_with('\\') {
+                out.pop();
+            }
+            out = out.trim_end().to_string();
+            out.push(' ');
+        }
+        out.push_str(line);
     }
     Ok(out)
 }
@@ -115,6 +145,26 @@ mod tests {
         assert_eq!(sanitize_command(s).unwrap(), "ls -la x");
         assert_eq!(sanitize_command("a\u{9b}2Jb").unwrap(), "ab");
         assert_eq!(sanitize_command("rm\u{202e}fr-").unwrap(), "rmfr-");
+    }
+
+    #[test]
+    fn joins_wrapped_pipelines() {
+        assert_eq!(
+            sanitize_command("ps\n| where mem > 1gb\n| sort-by mem").unwrap(),
+            "ps | where mem > 1gb | sort-by mem"
+        );
+        assert_eq!(
+            sanitize_command("fd -e rs |\n  xargs wc -l").unwrap(),
+            "fd -e rs | xargs wc -l"
+        );
+        assert_eq!(
+            sanitize_command("tar -czf a.tgz \\\n  dir").unwrap(),
+            "tar -czf a.tgz dir"
+        );
+        assert_eq!(
+            sanitize_command("```nu\nls\n| first 3\n```").unwrap(),
+            "ls | first 3"
+        );
     }
 
     #[test]

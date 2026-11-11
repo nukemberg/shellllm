@@ -25,7 +25,9 @@ One binary, two very different runtime profiles:
 
 The daemon removes a stale socket on start, exits on `SIGTERM`/`SIGINT`, ignores `SIGHUP`, and runs in its own process group so ^C or closing the spawning terminal doesn't kill it. If the spawned daemon exits during startup (e.g. no API key) `ask` reports it immediately instead of waiting out the 300 ms.
 
-**Measured (M0, release, macOS):** cold auto-spawn + request (dry-run) 23 ms; warm round trip p50 3.5 ms / p95 4.8 ms. First exec of a freshly built binary costs ~280 ms extra once (macOS scans new binaries). launchd/systemd units come in M6 for users who prefer them; auto-spawn stays as the fallback.
+**Measured (M0, release, macOS):** cold auto-spawn + request (dry-run) 23 ms; warm round trip p50 3.5 ms / p95 4.8 ms. First exec of a freshly built binary costs ~280 ms extra once (macOS scans new binaries).
+
+**Live (2026-11-11, Haiku 5.5 tier, `just bench`, 24 requests fish+nu):** end-to-end p50 977 ms / p95 1455 ms, 0–1 escalations per 24. Daemon + client overhead p50 11 ms; the in-daemon attempt (model + validation) p50 960 ms. API floor measured on the same warm connection with a one-word prompt (`just bench-floor`): p50 908 ms. So the SPEC §7 "p50 < 1.0 s" target is met only barely, and the gap is API round trip from this location, not our code — the remaining lever is a local tier (M5). Prompt caching works once the static prompt clears 512 tokens (661–768 cached of ~830 input per request). launchd/systemd units come in M6 for users who prefer them; auto-spawn stays as the fallback.
 
 ### 1.2 Paths
 
@@ -133,6 +135,7 @@ struct ModelAnswer { command: String, needs_escalation: bool, note: Option<Strin
 - **Anthropic**: raw HTTP to the Messages API (there is no official Rust SDK), `anthropic-version: 2026-10-21`. That version rejects `temperature`/`top_p`/`top_k`, so we never send them. System prompt as a content block with `cache_control: ephemeral`; the minimum cacheable prefix on Haiku 5.5 / Sonnet 5.5 is 512 tokens, so our static prompt (+ hints) needs to clear that for caching to do anything — verify with `cache_read_input_tokens` (sl-4wn.7).
 - **Thinking per tier** (config `thinking`, `effort`): Haiku 5.5 tier sends `thinking: disabled` + `effort: low` (one-line answers, latency first). Sonnet 5.5 *rejects* `disabled`; leave it adaptive at `effort: low`, or `between_tools` to turn it off. Values are passed through as configured; which a model accepts is the model's business.
 - **Refusals**: `stop_reason: refusal` is surfaced as an error (with category) and escalates like any other backend failure.
+- **Wrapped pipelines**: Haiku sometimes splits a long nu pipeline over lines. The sanitizer rejoins lines that continue a pipe (`|` at start/end) or end in `\`; any other newline is still rejected as multiple commands.
 - **Output format (provisional)**: M0/M1 use plain text + defensive fence stripping. Forced tool use is **not an option**: Sonnet 5.5 (and Opus 5.5) return 400 for `tool_choice` `any`/`tool`. The structured alternative is `output_config.format` (JSON schema). Measure latency/quality vs plain text on the same request set before choosing a default (SPEC open q3, sl-4wn.6).
 - API key: `ANTHROPIC_API_KEY`, else file `~/.config/shellllm/anthropic.key` (must be `0600`, refuse otherwise). Keychain later if wanted.
 

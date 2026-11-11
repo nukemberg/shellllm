@@ -264,3 +264,28 @@ mod tests {
         assert!(!c.raw.trim().is_empty());
     }
 }
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    /// Latency floor: trivial prompt, warm connection. `cargo test --lib floor -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "live API calls"]
+    async fn floor() {
+        let auth = Auth::resolve(&crate::paths::config_dir().join("anthropic.key")).unwrap();
+        let b = Anthropic::new(AnthropicConfig::haiku(), Arc::new(auth)).unwrap();
+        b.warm_up().await;
+        let p = Prompt {
+            system: "Reply with the single word ok.".into(),
+            user: "ping".into(),
+        };
+        let mut ms = Vec::new();
+        for _ in 0..10 {
+            let c = b.complete(&p).await.unwrap();
+            ms.push(c.latency.as_millis());
+        }
+        ms.sort();
+        eprintln!("floor ms: {ms:?} p50 {}", ms[5]);
+    }
+}

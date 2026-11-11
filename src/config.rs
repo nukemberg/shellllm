@@ -75,7 +75,7 @@ impl Default for ContextConfig {
             history_lines: 10,
             include_ls: true,
             include_git: true,
-            tools: vec![],
+            tools: DEFAULT_TOOLS.iter().map(|t| t.to_string()).collect(),
             hints: vec![],
         }
     }
@@ -92,6 +92,31 @@ impl Default for PrivacyConfig {
         PrivacyConfig { redact: true }
     }
 }
+
+/// Modern CLIs worth telling the model about when installed (filtered by PATH).
+pub const DEFAULT_TOOLS: &[&str] = &[
+    "fd",
+    "rg",
+    "jq",
+    "yq",
+    "bat",
+    "eza",
+    "sd",
+    "fzf",
+    "delta",
+    "ast-grep",
+    "xh",
+    "gh",
+    "dust",
+    "duf",
+    "procs",
+    "tokei",
+    "hyperfine",
+    "uv",
+    "just",
+    "ffmpeg",
+    "magick",
+];
 
 fn default_max_tokens() -> u32 {
     1024

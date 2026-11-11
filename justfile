@@ -26,6 +26,10 @@ lint:
 fmt:
     cargo fmt
 
-# ask round-trip + live latency benchmarks (needs hyperfine)
-bench: build
-    @echo "benchmarks not implemented yet (sl-05n.11)"
+# live latency benchmark through the daemon (real API calls, ~fractions of a cent)
+bench rounds="2": build
+    uv run -q bench/live.py {{justfile_directory()}}/target/release/shellllm {{rounds}}
+
+# API latency floor: trivial prompt on a warm connection
+bench-floor:
+    cargo test -q --lib floor -- --ignored --nocapture
