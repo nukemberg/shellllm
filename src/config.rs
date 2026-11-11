@@ -5,6 +5,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+pub use crate::backend::OutputMode;
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -31,14 +33,29 @@ pub struct TierConfig {
     pub thinking: Option<String>,
     #[serde(default = "default_max_tokens")]
     pub max_tokens: u32,
+    /// Required for openai-compat; overrides the API URL for anthropic.
     #[serde(default)]
     pub base_url: Option<String>,
+    /// text | json (json = schema-constrained {command, needs_escalation}; anthropic only)
+    #[serde(default)]
+    pub output: OutputMode,
+    /// openai-compat only (Anthropic's current API rejects sampling params).
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    /// openai-compat: env var with a bearer token for hosted endpoints.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    /// openai-compat: merged into the request body, e.g.
+    /// `extra = { chat_template_kwargs = { enable_thinking = false } }`
+    #[serde(default)]
+    pub extra: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum BackendKind {
     Anthropic,
+    OpenaiCompat,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -130,7 +147,7 @@ fn default_tiers() -> Vec<TierConfig> {
             effort: Some("low".into()),
             thinking: Some("disabled".into()),
             max_tokens: default_max_tokens(),
-            base_url: None,
+            ..TierConfig::anthropic("claude-haiku-5-5")
         },
         TierConfig {
             backend: BackendKind::Anthropic,
@@ -138,9 +155,26 @@ fn default_tiers() -> Vec<TierConfig> {
             effort: Some("low".into()),
             thinking: None,
             max_tokens: 4096,
-            base_url: None,
+            ..TierConfig::anthropic("claude-sonnet-5-5")
         },
     ]
+}
+
+impl TierConfig {
+    pub fn anthropic(model: &str) -> Self {
+        TierConfig {
+            backend: BackendKind::Anthropic,
+            model: model.into(),
+            effort: None,
+            thinking: None,
+            max_tokens: default_max_tokens(),
+            base_url: None,
+            output: OutputMode::Text,
+            temperature: None,
+            api_key_env: None,
+            extra: None,
+        }
+    }
 }
 
 impl Default for Config {
@@ -193,6 +227,21 @@ impl Config {
             }
             if t.max_tokens == 0 {
                 bail!("tier {i}: max_tokens must be > 0");
+            }
+            match t.backend {
+                BackendKind::OpenaiCompat => {
+                    if t.base_url.is_none() {
+                        bail!("tier {i}: openai-compat needs base_url");
+                    }
+                    if t.output == OutputMode::Json {
+                        bail!("tier {i}: output = \"json\" is only supported for anthropic");
+                    }
+                }
+                BackendKind::Anthropic => {
+                    if t.temperature.is_some() || t.extra.is_some() || t.api_key_env.is_some() {
+                        bail!("tier {i}: temperature/extra/api_key_env are openai-compat only");
+                    }
+                }
             }
         }
         Ok(())
@@ -247,6 +296,33 @@ redact = true
         assert!(Config::parse("[[tier]]\nbackend='anthropic'\nmodel='m'\neffort='hgh'").is_err());
         assert!(Config::parse("[[tier]]\nbackend='openai'\nmodel='m'").is_err());
         assert!(Config::parse("api_key = 'sk-ant-x'").is_err());
+    }
+
+    #[test]
+    fn local_tier_parses() {
+        let c = Config::parse(
+            r#"
+[[tier]]
+backend = "openai-compat"
+model = "qwen3-4b"
+base_url = "http://127.0.0.1:8081"
+temperature = 0.0
+extra = { chat_template_kwargs = { enable_thinking = false } }
+
+[[tier]]
+backend = "anthropic"
+model = "claude-haiku-5-5"
+output = "json"
+"#,
+        )
+        .unwrap();
+        assert_eq!(c.tiers[0].backend, BackendKind::OpenaiCompat);
+        assert_eq!(
+            c.tiers[0].extra.as_ref().unwrap()["chat_template_kwargs"]["enable_thinking"],
+            false
+        );
+        assert_eq!(c.tiers[1].output, OutputMode::Json);
+        assert!(Config::parse("[[tier]]\nbackend='openai-compat'\nmodel='m'").is_err());
     }
 
     #[test]

@@ -112,12 +112,26 @@ pub fn build_router(cfg: &Config) -> Result<Router> {
                     max_tokens: t.max_tokens,
                     effort: t.effort.clone(),
                     thinking: t.thinking.clone(),
+                    output: t.output,
                     base_url: t
                         .base_url
                         .clone()
                         .unwrap_or_else(|| AnthropicConfig::DEFAULT_BASE_URL.into()),
                 };
                 tiers.push(AnyBackend::Anthropic(Anthropic::new(ac, a)?));
+            }
+            BackendKind::OpenaiCompat => {
+                use crate::backend::openai_compat::{OpenAiCompat, OpenAiCompatConfig};
+                tiers.push(AnyBackend::OpenAiCompat(OpenAiCompat::new(
+                    OpenAiCompatConfig {
+                        base_url: t.base_url.clone().unwrap_or_default(),
+                        model: t.model.clone(),
+                        max_tokens: t.max_tokens,
+                        temperature: t.temperature,
+                        api_key_env: t.api_key_env.clone(),
+                        extra: t.extra.clone(),
+                    },
+                )?));
             }
         }
     }

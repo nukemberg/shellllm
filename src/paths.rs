@@ -65,8 +65,11 @@ pub fn config_dir() -> PathBuf {
         .join(APP)
 }
 
+/// Overrides the config file path (evals, multiple daemons).
+pub const CONFIG_ENV: &str = "SHELLLLM_CONFIG";
+
 pub fn config_file() -> PathBuf {
-    config_dir().join("config.toml")
+    env_dir(CONFIG_ENV).unwrap_or_else(|| config_dir().join("config.toml"))
 }
 
 pub fn data_dir() -> PathBuf {

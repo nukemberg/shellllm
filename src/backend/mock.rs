@@ -59,6 +59,7 @@ impl Backend for Mock {
                 raw,
                 usage: Usage::default(),
                 latency: self.delay,
+                needs_escalation: false,
             }),
             // "401: ..." in a scripted error sets the status; default 500.
             Some(Err(message)) => {

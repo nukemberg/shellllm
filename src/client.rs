@@ -79,6 +79,7 @@ fn spawn_daemon(socket: &Path) -> io::Result<std::process::Child> {
     Command::new(std::env::current_exe()?)
         .arg("daemon")
         .env(paths::SOCKET_ENV, socket)
+        .env(paths::CONFIG_ENV, paths::config_file())
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)

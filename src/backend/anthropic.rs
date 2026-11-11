@@ -7,7 +7,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::auth::Auth;
-use super::{Backend, BackendError, Completion, Prompt, Usage};
+use super::{
+    Backend, BackendError, Completion, JSON_INSTRUCTION, OutputMode, Prompt, Usage, command_schema,
+    parse_json_answer,
+};
 
 const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 const API_VERSION: &str = "2026-10-21";
@@ -23,6 +26,7 @@ pub struct AnthropicConfig {
     /// Haiku 5.5 takes "disabled" at effort <= high, Sonnet 5.5 rejects
     /// "disabled" but takes "between_tools".
     pub thinking: Option<String>,
+    pub output: OutputMode,
     pub base_url: String,
 }
 
@@ -35,6 +39,7 @@ impl AnthropicConfig {
             max_tokens: 1024,
             effort: Some("low".into()),
             thinking: Some("disabled".into()),
+            output: OutputMode::Text,
             base_url: DEFAULT_BASE_URL.into(),
         }
     }
@@ -163,12 +168,16 @@ impl Backend for Anthropic {
     }
 
     fn payload(&self, prompt: &Prompt) -> Value {
+        let system = match self.cfg.output {
+            OutputMode::Text => prompt.system.clone(),
+            OutputMode::Json => format!("{}{JSON_INSTRUCTION}", prompt.system),
+        };
         let mut body = json!({
             "model": self.cfg.model,
             "max_tokens": self.cfg.max_tokens,
             "system": [{
                 "type": "text",
-                "text": prompt.system,
+                "text": system,
                 "cache_control": {"type": "ephemeral"},
             }],
             "messages": [{"role": "user", "content": prompt.user}],
@@ -176,8 +185,18 @@ impl Backend for Anthropic {
         if let Some(t) = &self.cfg.thinking {
             body["thinking"] = json!({"type": t});
         }
+        let mut oc = serde_json::Map::new();
         if let Some(e) = &self.cfg.effort {
-            body["output_config"] = json!({"effort": e});
+            oc.insert("effort".into(), json!(e));
+        }
+        if self.cfg.output == OutputMode::Json {
+            oc.insert(
+                "format".into(),
+                json!({"type": "json_schema", "schema": command_schema()}),
+            );
+        }
+        if !oc.is_empty() {
+            body["output_config"] = Value::Object(oc);
         }
         body
     }
@@ -199,11 +218,16 @@ impl Backend for Anthropic {
                 message,
             });
         }
-        let (raw, usage) = parse_response(&body)?;
+        let (text, usage) = parse_response(&body)?;
+        let (raw, needs_escalation) = match self.cfg.output {
+            OutputMode::Text => (text, false),
+            OutputMode::Json => parse_json_answer(&text)?,
+        };
         Ok(Completion {
             raw,
             usage,
             latency: start.elapsed(),
+            needs_escalation,
         })
     }
 }
@@ -229,6 +253,29 @@ mod tests {
         assert!(
             p.get("temperature").is_none(),
             "2026-10-21 rejects sampling params"
+        );
+    }
+
+    #[test]
+    fn json_mode_payload() {
+        let mut cfg = AnthropicConfig::haiku();
+        cfg.output = OutputMode::Json;
+        let b = Anthropic::new(cfg, Arc::new(Auth::ApiKey("k".into()))).unwrap();
+        let p = b.payload(&Prompt {
+            system: "sys".into(),
+            user: "req".into(),
+        });
+        assert_eq!(p["output_config"]["effort"], "low");
+        assert_eq!(p["output_config"]["format"]["type"], "json_schema");
+        assert!(
+            p["system"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("JSON object")
+        );
+        assert_eq!(
+            parse_json_answer(r#"{"command":"ls","needs_escalation":true}"#).unwrap(),
+            ("ls".into(), true)
         );
     }
 

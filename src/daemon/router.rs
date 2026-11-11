@@ -196,7 +196,18 @@ impl Router {
                     attempt.tokens_in = c.usage.input_tokens + c.usage.cache_write_tokens;
                     attempt.tokens_out = c.usage.output_tokens;
                     attempt.tokens_cached = c.usage.cache_read_tokens;
-                    self.validate(req, &c.raw).await
+                    let mut v = self.validate(req, &c.raw).await;
+                    // Self-report only matters if someone stronger is left to ask.
+                    let more_tiers = tier + 1 < self.tiers.len();
+                    if let Ok(cand) = &mut v
+                        && c.needs_escalation
+                        && more_tiers
+                    {
+                        cand.verdict
+                            .failures
+                            .push("model asked for escalation".into());
+                    }
+                    v
                 }
             };
             attempt.ms = t0.elapsed().as_millis() as u64;
