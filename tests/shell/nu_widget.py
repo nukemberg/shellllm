@@ -28,7 +28,7 @@ mode.write_text("ok")
 stub = bindir / "shellllm"
 # Each call records argv + stdin; mode file switches ok/fail.
 stub.write_text(f"""#!/bin/sh
-n=$(ls {rec} | grep -c '\.args$')
+n=$(ls {rec} | grep -c '\\.args$')
 printf '%s\\n' "$@" > {rec}/$n.args
 cat > {rec}/$n.stdin
 if [ "$(cat {mode})" = fail ]; then echo 'stub failure' >&2; exit 1; fi
