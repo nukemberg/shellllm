@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 
 use shellllm::proto::{self, Request};
-use shellllm::{client, daemon, paths};
+use shellllm::{client, daemon, install, paths};
 
 /// Natural language to shell command, fast.
 #[derive(Parser)]
@@ -43,6 +43,20 @@ enum Command {
     Init {
         #[arg(value_enum)]
         shell: Shell,
+    },
+    /// Install the shell integration so it loads in every new shell.
+    Install {
+        #[arg(value_enum)]
+        shell: Shell,
+        /// Write here instead of the shell's default location.
+        #[arg(long)]
+        path: Option<std::path::PathBuf>,
+        /// Overwrite a file that shellllm did not write.
+        #[arg(long)]
+        force: bool,
+        /// Print what would be written and where, change nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Show or summarize the suggestion log.
     Log(LogArgs),
@@ -131,6 +145,49 @@ fn log_cmd(a: LogArgs) -> anyhow::Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+fn install_cmd(
+    shell: Shell,
+    path: Option<std::path::PathBuf>,
+    force: bool,
+    dry_run: bool,
+) -> anyhow::Result<()> {
+    let target = match shell {
+        Shell::Fish => install::Target::Fish,
+        Shell::Nu => install::Target::Nu,
+        _ => anyhow::bail!("this shell is not supported yet (fish, nu)"),
+    };
+    let path = match path {
+        Some(p) => p,
+        None => install::default_path(target)?,
+    };
+    let body = install::contents(target);
+    if dry_run {
+        println!("would write {}:\n", path.display());
+        print!("{body}");
+        return Ok(());
+    }
+    let verb = match install::write(&path, &body, force)? {
+        install::Outcome::Created => "installed",
+        install::Outcome::Updated => "updated",
+        install::Outcome::Unchanged => "already installed",
+    };
+    println!("{verb}: {}", path.display());
+    if !install::on_path() {
+        eprintln!(
+            "warning: `shellllm` is not on $PATH; the integration calls it by name. \
+             Put the binary in a $PATH directory (e.g. `cargo install --path .`)."
+        );
+    }
+    println!(
+        "open a new shell (or `exec {}`), then press Ctrl-G.",
+        match target {
+            install::Target::Fish => "fish",
+            install::Target::Nu => "nu",
+        }
+    );
     Ok(())
 }
 
@@ -242,15 +299,27 @@ fn main() -> ExitCode {
         },
         Command::Init { shell } => match shell {
             Shell::Fish => {
-                print!("{}", include_str!("shells/shellllm.fish"));
+                print!("{}", install::FISH_SNIPPET);
                 ExitCode::SUCCESS
             }
             Shell::Nu => {
-                print!("{}", include_str!("shells/shellllm.nu"));
+                print!("{}", install::NU_SNIPPET);
                 ExitCode::SUCCESS
             }
             _ => {
                 eprintln!("shellllm: init for this shell is not implemented yet");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Install {
+            shell,
+            path,
+            force,
+            dry_run,
+        } => match install_cmd(shell, path, force, dry_run) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("shellllm install: {e:#}");
                 ExitCode::FAILURE
             }
         },

@@ -1,4 +1,5 @@
-# shellllm nushell integration (nu >= 0.117). Install once with:
+# shellllm nushell integration (nu >= 0.117). Install with `shellllm install nu`
+# (re-run after upgrading), or by hand:
 #   mkdir ($nu.user-autoload-dirs | first)
 #   shellllm init nu | save -f ($nu.user-autoload-dirs | first | path join shellllm.nu)
 # Autoload runs after config.nu, so hooks appended here survive a config that

@@ -1,0 +1,152 @@
+# shellllm
+
+Natural language → shell command, fast. Type what you want at the prompt, press
+**Ctrl-G**, and the buffer is replaced with a command you can edit before running.
+
+```
+$ find files over 100mb changed this week      ⟵ type, press Ctrl-G
+$ fd --size +100m --changed-within 1w          ⟵ edit or press Enter
+```
+
+- **fish** and **nushell**. zsh and bash are planned.
+- **Fast.** A small client talks to a background daemon that keeps the HTTP
+  connection warm. A typical answer takes under a second.
+- **Context-aware.** The model sees your cwd, recent history, last exit code,
+  git state, and which modern tools you have installed (`fd`, `rg`, `jq`, ...).
+- **Never runs anything.** The command only goes into your buffer. Secrets are
+  redacted before anything leaves your machine.
+
+## Install
+
+Needs a Rust toolchain (2024 edition).
+
+```sh
+cargo install --path .        # puts `shellllm` in ~/.cargo/bin; make sure that's on $PATH
+shellllm install fish         # or: shellllm install nu
+```
+
+Open a new shell and you're done. `shellllm install` writes:
+
+| Shell | File | Notes |
+|---|---|---|
+| fish | `~/.config/fish/conf.d/shellllm.fish` | Loader that runs `shellllm init fish`. Stays in sync with the binary. |
+| nu | `<first $nu.user-autoload-dirs>/shellllm.nu` | Copy of the snippet. **Run `shellllm install nu` again after upgrading.** |
+
+Options: `--dry-run` shows the file and its path without writing it. `--path FILE`
+writes somewhere else. `--force` overwrites a file that shellllm didn't create.
+Running the command again is safe.
+
+To uninstall, delete that file.
+
+<details><summary>Manual setup</summary>
+
+```fish
+# ~/.config/fish/config.fish
+shellllm init fish | source
+```
+
+```nu
+# nu: autoload runs after config.nu, so hooks added there are kept
+shellllm init nu | save -f ($nu.user-autoload-dirs | first | path join shellllm.nu)
+```
+</details>
+
+## API key
+
+The default backend is Anthropic: Haiku first, then Sonnet if Haiku's answer
+fails validation. shellllm looks for a key in this order:
+
+1. `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`) in the environment the daemon starts in
+2. `~/.config/shellllm/anthropic.key`, which must be mode `0600`
+3. the `ant` CLI's active login (`ant auth login`)
+
+Keys are never read from `config.toml`.
+
+## Usage
+
+| Key / command | Does |
+|---|---|
+| **Ctrl-G** with text in the buffer | Replaces the text with a command |
+| **Ctrl-G** on an empty buffer after a failure | Suggests a fix for the last command |
+| `?? <request>` | Same as Ctrl-G, typed as a command. The answer shows up in the next prompt. Quote requests that contain `> \| ; & ( )` |
+| `??` | Fixes the last failed command |
+
+Opt-in: offer a fix when you type an unknown command.
+
+```fish
+set -U shellllm_not_found 1          # fish
+```
+```nu
+$env.SHELLLLM_NOT_FOUND = true       # nu
+```
+
+Other commands:
+
+```sh
+shellllm ask --shell fish --dry-run list big files   # show the exact payload, send nothing
+shellllm log --recent 20                            # stats + recent requests
+shellllm log --purge                                # delete the local log
+```
+
+## Configuration
+
+Optional. Lives in `~/.config/shellllm/config.toml` (XDG paths on macOS too).
+The daemon reads it at startup, so after editing it run `pkill -f 'shellllm daemon'`.
+The next request starts a fresh daemon.
+
+```toml
+# Tiers are tried in order. A tier's answer is passed on to the next one when it
+# fails validation (bad syntax, unknown binary).
+[[tier]]
+backend = "anthropic"
+model = "claude-haiku-5-5"
+effort = "low"
+thinking = "disabled"
+
+[[tier]]
+backend = "anthropic"
+model = "claude-sonnet-5-5"
+effort = "low"
+
+# Any OpenAI-compatible endpoint: OpenRouter, llama.cpp, vLLM, ...
+# [[tier]]
+# backend = "openai-compat"
+# base_url = "https://openrouter.ai/api"
+# model = "deepseek/deepseek-v4.1-flash"
+# api_key_env = "OPENROUTER_API_KEY"
+# api_key_file = "~/.config/shellllm/openrouter.key"
+
+[router]
+max_total_ms = 6000          # stop escalating after this long
+
+[context]
+history_lines = 10
+include_ls = true
+include_git = true
+hints = ["prefer fd over find", "prefer rg over grep"]
+
+[privacy]
+redact = true
+```
+
+`bench/configs/` has more tier setups, with accuracy results in `bench/results/`.
+
+## Files
+
+| Path | What |
+|---|---|
+| `~/.config/shellllm/config.toml` | config |
+| `~/.local/share/shellllm/log.db` | request log (SQLite, local only) |
+| `~/.local/state/shellllm/daemon.log` | daemon log |
+| `$XDG_RUNTIME_DIR/shellllm/sock` (or `$TMPDIR/shellllm-$UID/sock`) | daemon socket, `0600` |
+
+## Development
+
+```sh
+just test         # unit + integration tests against a mock backend, no network
+just test-shell   # widget tests in a real pty (fish, nu)
+just lint
+just bench        # live latency
+```
+
+[SPEC.md](SPEC.md) covers the goals. [docs/DESIGN.md](docs/DESIGN.md) covers the internals.

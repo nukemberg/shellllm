@@ -1,4 +1,4 @@
-# shellllm fish integration. Load with:
+# shellllm fish integration. Install with `shellllm install fish`, or load with:
 #   shellllm init fish | source
 #
 #   Ctrl-G          translate the buffer into a command (empty buffer after a
