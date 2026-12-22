@@ -24,9 +24,13 @@ autoload -Uz add-zsh-hook
 typeset -g __shellllm_stash="${XDG_STATE_HOME:-$HOME/.local/state}/shellllm/suggestion-zsh-$$"
 command rm -f -- $__shellllm_stash
 
-__shellllm_is_ours() { [[ $1 =~ '^[[:space:]]*\?\?([[:space:]]|$)' ]] }
+# Every function starts with `emulate -L zsh`: user options (ksh_arrays,
+# sh_word_split, warn_create_global, ...) must not change how this code runs.
+
+__shellllm_is_ours() { emulate -L zsh; [[ $1 =~ '^[[:space:]]*\?\?([[:space:]]|$)' ]] }
 
 __shellllm_preexec() {
+  emulate -L zsh
   typeset -g __shellllm_cur_cmd=$1
   # A new command starts: any not-found suggestion is stale now.
   command rm -f -- $__shellllm_stash
@@ -36,6 +40,7 @@ __shellllm_preexec() {
 
 __shellllm_precmd() {
   local st=$?
+  emulate -L zsh
   (( ${+__shellllm_pending} )) || return 0
   typeset -g __shellllm_status=$st __shellllm_last_cmd=$__shellllm_pending
   unset __shellllm_pending
@@ -46,6 +51,7 @@ add-zsh-hook precmd __shellllm_precmd
 
 # $1 exit code, $2 last command, rest: request words (none = fix mode).
 __shellllm_ask() {
+  emulate -L zsh
   local code=$1 last=$2
   shift 2
   # $history lists newest first, which is what --history-stdin wants.
@@ -55,6 +61,7 @@ __shellllm_ask() {
 }
 
 __shellllm_widget() {
+  emulate -L zsh
   local code=${__shellllm_status:-0} out err errfile
   if [[ -z ${BUFFER//[[:space:]]/} ]]; then
     # A suggestion from the not-found handler is ready: insert, no request.
@@ -84,6 +91,7 @@ __shellllm_widget() {
 zle -N __shellllm_widget
 
 __shellllm_qq() {
+  emulate -L zsh
   if (( $# == 0 && ${__shellllm_status:-0} == 0 )); then
     print -u2 "usage: ?? <what you want to do>   (no args: fix the last failed command)"
     return 2
@@ -109,6 +117,8 @@ command_not_found_handler() {
   else
     print -ru2 -- "zsh: command not found: $1"
   fi
+  # Here, not first: the user's own handler keeps their options.
+  emulate -L zsh
   [[ ${shellllm_not_found:-0} != 0 ]] || return $st
   local line=${__shellllm_cur_cmd:-"$*"} out
   __shellllm_is_ours $line && return $st

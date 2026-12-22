@@ -23,7 +23,9 @@ fails = []
 ANSWER = "echo stub-answer é"
 
 
-def run(shell):
+def run(shell, opts=""):
+    """opts: shell code run before the snippet loads (user options to survive)."""
+    label = f"{shell}[{opts.strip()}]" if opts else shell
     tmp = Path(tempfile.mkdtemp(prefix=f"sl-{shell}-"))
     bindir = tmp / "bin"
     bindir.mkdir()
@@ -38,7 +40,7 @@ echo '{ANSWER}'
     stub.chmod(0o755)
     snippet = subprocess.run([real, "init", shell], check=True, capture_output=True, text=True).stdout
     (tmp / "init.sh").write_text(snippet)
-    rc = f"PS1='PROMPT> '\nHISTFILE={tmp}/history\nsource {tmp}/init.sh\n"
+    rc = f"PS1='PROMPT> '\nHISTFILE={tmp}/history\n{opts}source {tmp}/init.sh\n"
     env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", HOME=str(tmp),
                XDG_STATE_HOME=str(tmp / "state"), TERM="xterm", LANG="C.UTF-8", LC_ALL="C.UTF-8")
     env.pop("ZDOTDIR", None)
@@ -54,15 +56,17 @@ echo '{ANSWER}'
     sh = pexpect.spawn(shell, argv, env=env, encoding="utf-8", timeout=5, dimensions=(40, 200))
 
     def check(name, cond, detail=""):
-        print(("ok   " if cond else "FAIL ") + f"{shell}: {name}" + (f"  [{detail}]" if detail and not cond else ""))
+        print(("ok   " if cond else "FAIL ") + f"{label}: {name}" + (f"  [{detail}]" if detail and not cond else ""))
         if not cond:
             fails.append(name)
+
+    screen = []
 
     def settle(t=0.5):
         end = time.time() + t
         while time.time() < end:
             try:
-                sh.read_nonblocking(10000, 0.1)
+                screen.append(sh.read_nonblocking(10000, 0.1))
             except pexpect.TIMEOUT:
                 pass
 
@@ -158,10 +162,18 @@ echo '{ANSWER}'
     line("fdd -y")
     check("not-found off: no request", calls() == n)
 
+    noise = [l for l in "".join(screen).splitlines() if "__shellllm" in l]
+    check("no warnings or errors from the snippet", not noise, str(noise[:2]))
+
     sh.send("exit\r")
     sh.close()
 
 
+# Options users set that change how plugin code parses and expands.
+ZSH_HOSTILE = "setopt ksh_arrays sh_word_split warn_create_global nounset\n"
+
 for s in sys.argv[2:] or ["zsh", "bash"]:
     run(s)
+    if s == "zsh":
+        run(s, ZSH_HOSTILE)
 sys.exit(1 if fails else 0)
