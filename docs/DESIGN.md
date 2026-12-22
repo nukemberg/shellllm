@@ -253,12 +253,19 @@ The sketch needed four changes:
 
 Two open items for `ask`: exit 130 silently on SIGINT, and consider flushing tty type-ahead before returning, since keys typed during the wait get appended to the suggestion.
 
-### 8.3 `??` and unknown commands
+### 8.3 zsh and bash
+
+- zsh: ZLE widget on `^G`; `preexec`/`precmd` hooks capture the last command and status. `??` is a `noglob` alias and fills the next buffer with `print -z`.
+- bash (≥ 4): `bind -x` rewriting `READLINE_LINE`. No preexec, so a function prepended to `PROMPT_COMMAND` takes `$?` and the newest history entry. Commands kept out of history (`ignorespace`) leave "last command" pointing at the one before. bash cannot prefill the next prompt, so `??` stashes the answer for Ctrl-G.
+- Both run the not-found handler in a subshell: the suggestion is stashed in a file under `$XDG_STATE_HOME/shellllm`.
+- `install` appends a two-line loader to the rc file and never rewrites the rest of it.
+
+### 8.4 `??` and unknown commands
 
 - `?? <request>` is a shell function/def (both shells accept the name; fish 4 doesn't glob `?`). It runs the same ask as Ctrl-G and puts the answer into the *next* prompt's buffer (`commandline -r` in fish and `commandline edit --replace` in nu both work from a normal command — verified in a pty). Never executes. `??` alone after a failure = fix mode. `??` lines are excluded from "last command" capture so fix mode repairs the command before them. Arguments are parsed by the shell, so requests containing `> | ; & ( )` need quotes — use Ctrl-G for those.
 - Unknown commands (opt-in: fish `set -U shellllm_not_found 1`, nu `$env.SHELLLLM_NOT_FOUND = true`): the shell's not-found hook runs fix mode on the failed line (exit 127), prints `shellllm: <suggestion> (Ctrl-G to insert)` under the normal error, and stashes it; Ctrl-G on the empty prompt inserts the stash without a second request. fish wraps the existing `fish_command_not_found`; nu wraps any existing `hooks.command_not_found` closure. nu discards env changes made inside that closure, so the stash is a per-shell file in `$nu.temp-dir` (cleared when the next command starts). Off by default: it sends every typo to the model.
 
-### 8.4 Common
+### 8.5 Common
 
 Empty buffer + non-zero last exit → fix mode (US4). Empty buffer + zero exit → no-op. Output passes `sanitize` (strip C0/C1 controls, ESC sequences; reject embedded newlines in v0).
 

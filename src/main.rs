@@ -157,7 +157,8 @@ fn install_cmd(
     let target = match shell {
         Shell::Fish => install::Target::Fish,
         Shell::Nu => install::Target::Nu,
-        _ => anyhow::bail!("this shell is not supported yet (fish, nu)"),
+        Shell::Zsh => install::Target::Zsh,
+        Shell::Bash => install::Target::Bash,
     };
     let path = match path {
         Some(p) => p,
@@ -165,11 +166,19 @@ fn install_cmd(
     };
     let body = install::contents(target);
     if dry_run {
-        println!("would write {}:\n", path.display());
+        let how = match target {
+            install::Target::Zsh | install::Target::Bash => "add to",
+            _ => "write",
+        };
+        println!("would {how} {}:\n", path.display());
         print!("{body}");
         return Ok(());
     }
-    let verb = match install::write(&path, &body, force)? {
+    let outcome = match target {
+        install::Target::Zsh | install::Target::Bash => install::add_to_rc(&path, &body)?,
+        _ => install::write(&path, &body, force)?,
+    };
+    let verb = match outcome {
         install::Outcome::Created => "installed",
         install::Outcome::Updated => "updated",
         install::Outcome::Unchanged => "already installed",
@@ -183,11 +192,14 @@ fn install_cmd(
     }
     println!(
         "open a new shell (or `exec {}`), then press Ctrl-G.",
-        match target {
-            install::Target::Fish => "fish",
-            install::Target::Nu => "nu",
-        }
+        target.name()
     );
+    if target == install::Target::Bash && cfg!(target_os = "macos") {
+        println!(
+            "note: needs bash >= 4 (macOS ships 3.2); login shells only read ~/.bashrc \
+             if ~/.bash_profile sources it."
+        );
+    }
     Ok(())
 }
 
@@ -297,20 +309,18 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Command::Init { shell } => match shell {
-            Shell::Fish => {
-                print!("{}", install::FISH_SNIPPET);
-                ExitCode::SUCCESS
-            }
-            Shell::Nu => {
-                print!("{}", install::NU_SNIPPET);
-                ExitCode::SUCCESS
-            }
-            _ => {
-                eprintln!("shellllm: init for this shell is not implemented yet");
-                ExitCode::FAILURE
-            }
-        },
+        Command::Init { shell } => {
+            print!(
+                "{}",
+                match shell {
+                    Shell::Fish => install::FISH_SNIPPET,
+                    Shell::Nu => install::NU_SNIPPET,
+                    Shell::Zsh => install::ZSH_SNIPPET,
+                    Shell::Bash => install::BASH_SNIPPET,
+                }
+            );
+            ExitCode::SUCCESS
+        }
         Command::Install {
             shell,
             path,

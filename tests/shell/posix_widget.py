@@ -1,0 +1,167 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pexpect>=4.9"]
+# ///
+"""Drive the zsh and bash widgets in a real pty against a stub `shellllm`.
+
+Usage: uv run tests/shell/posix_widget.py path/to/shellllm [zsh|bash ...]
+The stub records argv and stdin, then prints a fixed command, so this checks
+the widget <-> CLI contract without a daemon or a model.
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import pexpect
+
+real = Path(sys.argv[1]).resolve()
+fails = []
+ANSWER = "echo stub-answer é"
+
+
+def run(shell):
+    tmp = Path(tempfile.mkdtemp(prefix=f"sl-{shell}-"))
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    record = tmp / "record"
+    stub = bindir / "shellllm"
+    stub.write_text(f"""#!/bin/sh
+printf '%s\\n' "$@" > {record}.args
+echo call >> {record}.count
+cat > {record}.stdin
+echo '{ANSWER}'
+""")
+    stub.chmod(0o755)
+    snippet = subprocess.run([real, "init", shell], check=True, capture_output=True, text=True).stdout
+    (tmp / "init.sh").write_text(snippet)
+    rc = f"PS1='PROMPT> '\nHISTFILE={tmp}/history\nsource {tmp}/init.sh\n"
+    env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", HOME=str(tmp),
+               XDG_STATE_HOME=str(tmp / "state"), TERM="xterm", LANG="C.UTF-8", LC_ALL="C.UTF-8")
+    env.pop("ZDOTDIR", None)
+    # Test-only key (Ctrl-T): save the buffer to a file and clear it.
+    if shell == "zsh":
+        rc += f"dump() {{ print -r -- $BUFFER >| {tmp}/buffer; BUFFER= }}\nzle -N dump\nbindkey '^T' dump\n"
+        (tmp / ".zshrc").write_text(rc + "HISTSIZE=100\n")
+        argv = ["-d", "-i"]
+    else:
+        rc += f"dump() {{ printf '%s\\n' \"$READLINE_LINE\" >|{tmp}/buffer; READLINE_LINE=; }}\nbind -x '\"\\C-t\": dump'\n"
+        (tmp / ".bashrc").write_text(rc)
+        argv = ["--rcfile", str(tmp / ".bashrc"), "-i"]
+    sh = pexpect.spawn(shell, argv, env=env, encoding="utf-8", timeout=5, dimensions=(40, 200))
+
+    def check(name, cond, detail=""):
+        print(("ok   " if cond else "FAIL ") + f"{shell}: {name}" + (f"  [{detail}]" if detail and not cond else ""))
+        if not cond:
+            fails.append(name)
+
+    def settle(t=0.5):
+        end = time.time() + t
+        while time.time() < end:
+            try:
+                sh.read_nonblocking(10000, 0.1)
+            except pexpect.TIMEOUT:
+                pass
+
+    def line(text):
+        sh.send(text + "\r")
+        settle()
+
+    def ctrl_g():
+        time.sleep(0.1)
+        sh.sendcontrol("g")
+        settle()
+
+    def args():
+        p = Path(f"{record}.args")
+        return p.read_text().splitlines() if p.exists() else []
+
+    def arg(flag):
+        a = args()
+        return a[a.index(flag) + 1] if flag in a else None
+
+    def request():
+        a = args()
+        return a[a.index("--") + 1:] if "--" in a else None
+
+    def calls():
+        p = Path(f"{record}.count")
+        return len(p.read_text().splitlines()) if p.exists() else 0
+
+    def buffer():
+        """Append MARK at the cursor, then dump and clear the buffer. Never runs it."""
+        out = tmp / "buffer"
+        out.unlink(missing_ok=True)
+        sh.send(" MARK")
+        sh.sendcontrol("t")
+        settle()
+        return out.read_text().strip() if out.exists() else ""
+
+    settle(1.0)
+    line("sh -c 'exit 3'")
+    sh.send("find large files")
+    ctrl_g()
+    got = buffer()
+    check("buffer replaced, cursor at end", got == f"{ANSWER} MARK", got)
+    check("widget called ask", args()[:3] == ["ask", "--shell", shell], str(args()[:3]))
+    check("exit code captured", arg("--exit-code") == "3", str(arg("--exit-code")))
+    check("last cmd captured", arg("--last-cmd") == "sh -c 'exit 3'", str(arg("--last-cmd")))
+    check("buffer passed after --", request() == ["find large files"], str(request()))
+    hist = Path(f"{record}.stdin").read_bytes().split(b"\0")
+    check("history NUL separated, newest first", hist[0] == b"sh -c 'exit 3'", str(hist[:3]))
+
+    line("true")
+    n = calls()
+    ctrl_g()
+    check("empty buffer after success does not call ask", calls() == n)
+
+    line("sh -c 'exit 4'")
+    ctrl_g()
+    check("empty buffer after failure = fix mode", calls() == n + 1 and arg("--exit-code") == "4", str(args()))
+    buffer()  # discard the suggestion
+
+    line("true")
+    line("?? find big files")
+    check("?? passes the request", request() == ["find", "big", "files"], str(args()))
+    n = calls()
+    if shell == "bash":
+        ctrl_g()
+    got = buffer()
+    check("?? answer reaches the buffer", got == f"{ANSWER} MARK", got)
+    check("no extra request to insert", calls() == n)
+
+    line("sh -c 'exit 5'")
+    line("??")
+    check("?? alone = fix mode", arg("--exit-code") == "5" and arg("--last-cmd") == "sh -c 'exit 5'", str(args()))
+    buffer()  # discard the suggestion
+
+    line("shellllm_not_found=1")
+    line("fdd -x rs")
+    check("not-found sends failed line", arg("--exit-code") == "127" and arg("--last-cmd") == "fdd -x rs", str(args()))
+    n = calls()
+    ctrl_g()
+    got = buffer()
+    check("Ctrl-G inserts not-found suggestion", got == f"{ANSWER} MARK" and calls() == n, got)
+
+    line("fdd -z")
+    line("true")
+    n = calls()
+    ctrl_g()
+    got = buffer()
+    check("suggestion dropped after another command", got == "MARK" and calls() == n, got)
+
+    line("shellllm_not_found=0")
+    n = calls()
+    line("fdd -y")
+    check("not-found off: no request", calls() == n)
+
+    sh.send("exit\r")
+    sh.close()
+
+
+for s in sys.argv[2:] or ["zsh", "bash"]:
+    run(s)
+sys.exit(1 if fails else 0)

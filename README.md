@@ -8,7 +8,7 @@ $ find files over 100mb changed this week      ⟵ type, press Ctrl-G
 $ fd --size +100m --changed-within 1w          ⟵ edit or press Enter
 ```
 
-- **fish** and **nushell**. zsh and bash are planned.
+- **fish**, **nushell**, **zsh** and **bash** (4+).
 - **Fast.** A small client talks to a background daemon that keeps the HTTP
   connection warm. A typical answer takes under a second.
 - **Context-aware.** The model sees your cwd, recent history, last exit code,
@@ -22,7 +22,7 @@ Needs a Rust toolchain (2024 edition).
 
 ```sh
 cargo install --path .        # puts `shellllm` in ~/.cargo/bin; make sure that's on $PATH
-shellllm install fish         # or: shellllm install nu
+shellllm install fish         # or: nu, zsh, bash
 ```
 
 Open a new shell and you're done. `shellllm install` writes:
@@ -31,12 +31,15 @@ Open a new shell and you're done. `shellllm install` writes:
 |---|---|---|
 | fish | `~/.config/fish/conf.d/shellllm.fish` | Loader that runs `shellllm init fish`. Stays in sync with the binary. |
 | nu | `<first $nu.user-autoload-dirs>/shellllm.nu` | Copy of the snippet. **Run `shellllm install nu` again after upgrading.** |
+| zsh | `${ZDOTDIR:-~}/.zshrc` | Appends a two-line loader that evals `shellllm init zsh`. |
+| bash | `~/.bashrc` | Same, with `shellllm init bash`. Needs bash 4+ (macOS ships 3.2). |
 
 Options: `--dry-run` shows the file and its path without writing it. `--path FILE`
-writes somewhere else. `--force` overwrites a file that shellllm didn't create.
+writes somewhere else. `--force` overwrites a fish/nu file that shellllm didn't
+create.
 Running the command again is safe.
 
-To uninstall, delete that file.
+To uninstall, delete that file (zsh, bash: the two added lines).
 
 <details><summary>Manual setup</summary>
 
@@ -48,6 +51,11 @@ shellllm init fish | source
 ```nu
 # nu: autoload runs after config.nu, so hooks added there are kept
 shellllm init nu | save -f ($nu.user-autoload-dirs | first | path join shellllm.nu)
+```
+
+```sh
+# ~/.zshrc or ~/.bashrc
+eval "$(shellllm init zsh)"   # or: bash
 ```
 </details>
 
@@ -71,6 +79,9 @@ Keys are never read from `config.toml`.
 | `?? <request>` | Same as Ctrl-G, typed as a command. The answer shows up in the next prompt. Quote requests that contain `> \| ; & ( )` |
 | `??` | Fixes the last failed command |
 
+bash can't prefill the next prompt, so there `??` prints the command and Ctrl-G on
+the empty prompt inserts it. Quote globs (`*`) in bash `??` requests.
+
 Opt-in: offer a fix when you type an unknown command.
 
 ```fish
@@ -78,6 +89,9 @@ set -U shellllm_not_found 1          # fish
 ```
 ```nu
 $env.SHELLLLM_NOT_FOUND = true       # nu
+```
+```sh
+shellllm_not_found=1                 # zsh, bash
 ```
 
 Other commands:
@@ -144,7 +158,7 @@ redact = true
 
 ```sh
 just test         # unit + integration tests against a mock backend, no network
-just test-shell   # widget tests in a real pty (fish, nu)
+just test-shell   # widget tests in a real pty (fish, nu, zsh, bash)
 just lint
 just bench        # live latency
 ```

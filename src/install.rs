@@ -6,6 +6,8 @@
 //! nu: the snippet itself in the first user autoload dir; nu parses sourced
 //! files ahead of time, so it cannot load the output of a command. Re-run
 //! after upgrading.
+//! zsh, bash: no autoload dir, so a two-line block appended to the rc file.
+//! The rest of that file is never rewritten.
 
 use std::env;
 use std::fs;
@@ -18,11 +20,26 @@ pub const MARKER: &str = "# Installed by `shellllm install`";
 
 pub const FISH_SNIPPET: &str = include_str!("shells/shellllm.fish");
 pub const NU_SNIPPET: &str = include_str!("shells/shellllm.nu");
+pub const ZSH_SNIPPET: &str = include_str!("shells/shellllm.zsh");
+pub const BASH_SNIPPET: &str = include_str!("shells/shellllm.bash");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Fish,
     Nu,
+    Zsh,
+    Bash,
+}
+
+impl Target {
+    pub fn name(self) -> &'static str {
+        match self {
+            Target::Fish => "fish",
+            Target::Nu => "nu",
+            Target::Zsh => "zsh",
+            Target::Bash => "bash",
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -43,6 +60,11 @@ pub fn contents(target: Target) -> String {
         ),
         Target::Nu => format!(
             "{MARKER}; re-run it after upgrading, remove this file to uninstall.\n{NU_SNIPPET}"
+        ),
+        Target::Zsh | Target::Bash => format!(
+            "{MARKER}; remove these two lines to uninstall.\n\
+             if command -v shellllm >/dev/null; then eval \"$(shellllm init {})\"; fi\n",
+            target.name()
         ),
     }
 }
@@ -77,6 +99,23 @@ pub fn default_path(target: Target) -> io::Result<PathBuf> {
             }
             Ok(PathBuf::from(dir).join("shellllm.nu"))
         }
+        Target::Zsh => {
+            // ZDOTDIR is often set in .zshenv without being exported: ask zsh.
+            let dir = Command::new("zsh")
+                .args(["-c", "print -rn -- ${ZDOTDIR:-$HOME}"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).into_owned()))
+                .filter(|p| p.is_absolute())
+                .or_else(|| env_dir("ZDOTDIR"))
+                .or_else(|| env_dir("HOME"))
+                .ok_or_else(|| io::Error::other("HOME is not set (use --path)"))?;
+            Ok(dir.join(".zshrc"))
+        }
+        Target::Bash => env_dir("HOME")
+            .map(|h| h.join(".bashrc"))
+            .ok_or_else(|| io::Error::other("HOME is not set (use --path)")),
     }
 }
 
@@ -116,7 +155,50 @@ pub fn write(path: &Path, body: &str, force: bool) -> io::Result<Outcome> {
     })
 }
 
-/// Whether `shellllm` resolves on $PATH; both snippets call it by name.
+/// Add `block` (marker line + one line) to the rc file at `path`, or bring an
+/// earlier copy of it up to date. Writes through symlinks (dotfile repos).
+pub fn add_to_rc(path: &Path, block: &str) -> io::Result<Outcome> {
+    let old = match fs::read(path) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let bytes = old.as_deref().unwrap_or_default();
+    let lines: Vec<&[u8]> = bytes.split_inclusive(|b| *b == b'\n').collect();
+    let new = match lines.iter().position(|l| l.starts_with(MARKER.as_bytes())) {
+        Some(i) => {
+            let end = (i + 2).min(lines.len());
+            [
+                lines[..i].concat(),
+                block.as_bytes().to_vec(),
+                lines[end..].concat(),
+            ]
+            .concat()
+        }
+        None => {
+            let sep: &[u8] = match bytes {
+                [] => b"",
+                [.., b'\n'] => b"\n",
+                _ => b"\n\n",
+            };
+            [bytes, sep, block.as_bytes()].concat()
+        }
+    };
+    if new == bytes {
+        return Ok(Outcome::Unchanged);
+    }
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(path, new)?;
+    Ok(if old.is_some() {
+        Outcome::Updated
+    } else {
+        Outcome::Created
+    })
+}
+
+/// Whether `shellllm` resolves on $PATH; the snippets call it by name.
 pub fn on_path() -> bool {
     use std::os::unix::fs::PermissionsExt;
     env::var_os("PATH").is_some_and(|p| {
@@ -163,8 +245,26 @@ mod tests {
     }
 
     #[test]
+    fn rc_block_is_appended_once_and_keeps_the_rest() {
+        let base = tmp("rc");
+        let p = base.join(".bashrc");
+        fs::create_dir_all(&base).unwrap();
+        fs::write(&p, "alias ll='ls -l'").unwrap();
+        let block = contents(Target::Bash);
+        assert_eq!(add_to_rc(&p, &block).unwrap(), Outcome::Updated);
+        assert_eq!(add_to_rc(&p, &block).unwrap(), Outcome::Unchanged);
+        let want = format!("alias ll='ls -l'\n\n{block}");
+        assert_eq!(fs::read_to_string(&p).unwrap(), want);
+        // An outdated block is replaced in place.
+        fs::write(&p, format!("a\n{MARKER} v0\nold\nb\n")).unwrap();
+        assert_eq!(add_to_rc(&p, &block).unwrap(), Outcome::Updated);
+        assert_eq!(fs::read_to_string(&p).unwrap(), format!("a\n{block}b\n"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn contents_carry_marker() {
-        for t in [Target::Fish, Target::Nu] {
+        for t in [Target::Fish, Target::Nu, Target::Zsh, Target::Bash] {
             assert!(contents(t).starts_with(MARKER));
         }
         assert!(contents(Target::Nu).contains("__shellllm_widget"));
