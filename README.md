@@ -36,8 +36,10 @@ Open a new shell and you're done. `shellllm install` writes:
 
 Options: `--dry-run` shows the file and its path without writing it. `--path FILE`
 writes somewhere else. `--force` overwrites a fish/nu file that shellllm didn't
-create.
-Running the command again is safe.
+create. Running the command again is safe.
+
+macOS: the system bash is 3.2 and too old; use a newer bash (e.g. from Homebrew).
+Login shells there only read `~/.bashrc` if `~/.bash_profile` sources it.
 
 To uninstall, delete that file (zsh, bash: the two added lines).
 
@@ -76,13 +78,27 @@ Keys are never read from `config.toml`.
 |---|---|
 | **Ctrl-G** with text in the buffer | Replaces the text with a command |
 | **Ctrl-G** on an empty buffer after a failure | Suggests a fix for the last command |
-| `?? <request>` | Same as Ctrl-G, typed as a command. The answer shows up in the next prompt. Quote requests that contain `> \| ; & ( )` |
+| `?? <request>` | Same as Ctrl-G, typed as a command. The answer shows up in the next prompt. Quote requests that contain `> \| ; & ( ) '` |
 | `??` | Fixes the last failed command |
 
 bash can't prefill the next prompt, so there `??` prints the command and Ctrl-G on
 the empty prompt inserts it. Quote globs (`*`) in bash `??` requests.
 
-Opt-in: offer a fix when you type an unknown command.
+To use a key other than Ctrl-G (Alt-G here):
+
+```fish
+set -U shellllm_key alt-g            # fish, then open a new shell
+```
+```sh
+shellllm_key='^[g'                   # ~/.zshrc, above the shellllm line
+shellllm_key='\eg'                   # ~/.bashrc, above the shellllm line
+```
+
+nu: change `modifier` and `keycode` in the installed `shellllm.nu`. Re-running
+`shellllm install nu` overwrites that edit.
+
+Opt-in: offer a fix when you type an unknown command. The failed line and the
+usual context are sent to the model.
 
 ```fish
 set -U shellllm_not_found 1          # fish
@@ -143,7 +159,8 @@ hints = ["prefer fd over find", "prefer rg over grep"]
 redact = true
 ```
 
-`bench/configs/` has more tier setups, with accuracy results in `bench/results/`.
+`bench/configs/` has more tier setups. `bench/eval.py` scores them for accuracy (fish and
+nu only so far); results are summarized in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Files
 
