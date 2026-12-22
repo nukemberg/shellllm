@@ -24,8 +24,9 @@ autoload -Uz add-zsh-hook
 typeset -g __shellllm_stash="${XDG_STATE_HOME:-$HOME/.local/state}/shellllm/suggestion-zsh-$$"
 command rm -f -- $__shellllm_stash
 
-# Every function starts with `emulate -L zsh`: user options (ksh_arrays,
-# sh_word_split, warn_create_global, ...) must not change how this code runs.
+# Every function, and the load-time code below, runs under `emulate -L zsh`:
+# user options (ksh_arrays, sh_word_split, warn_create_global, ...) must not
+# change how this code runs.
 
 __shellllm_is_ours() { emulate -L zsh; [[ $1 =~ '^[[:space:]]*\?\?([[:space:]]|$)' ]] }
 
@@ -105,10 +106,13 @@ __shellllm_qq() {
 alias '??'='noglob __shellllm_qq'
 
 # Keep any existing not-found handler, then optionally suggest.
-if (( ${+functions[command_not_found_handler]} && ! ${+functions[__shellllm_orig_cnf]} )) &&
-  [[ $functions[command_not_found_handler] != *__shellllm* ]]; then
-  functions[__shellllm_orig_cnf]=$functions[command_not_found_handler]
-fi
+() {
+  emulate -L zsh
+  if (( ${+functions[command_not_found_handler]} && ! ${+functions[__shellllm_orig_cnf]} )) &&
+    [[ $functions[command_not_found_handler] != *__shellllm* ]]; then
+    functions[__shellllm_orig_cnf]=$functions[command_not_found_handler]
+  fi
+}
 command_not_found_handler() {
   local st=127
   if (( ${+functions[__shellllm_orig_cnf]} )); then
@@ -130,6 +134,7 @@ command_not_found_handler() {
 }
 
 () {
+  emulate -L zsh
   local map
   for map in emacs viins vicmd; do
     bindkey -M $map "${shellllm_key:-^G}" __shellllm_widget

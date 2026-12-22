@@ -25,7 +25,7 @@ ANSWER = "echo stub-answer é"
 
 def run(shell, opts=""):
     """opts: shell code run before the snippet loads (user options to survive)."""
-    label = f"{shell}[{opts.strip()}]" if opts else shell
+    label = f"{shell}[hostile]" if opts else shell
     tmp = Path(tempfile.mkdtemp(prefix=f"sl-{shell}-"))
     bindir = tmp / "bin"
     bindir.mkdir()
@@ -162,6 +162,9 @@ echo '{ANSWER}'
     line("fdd -y")
     check("not-found off: no request", calls() == n)
 
+    if "theirs" in opts:
+        check("user's not-found handler still runs", "theirs: fdd" in "".join(screen))
+
     noise = [l for l in "".join(screen).splitlines() if "__shellllm" in l]
     check("no warnings or errors from the snippet", not noise, str(noise[:2]))
 
@@ -169,11 +172,16 @@ echo '{ANSWER}'
     sh.close()
 
 
-# Options users set that change how plugin code parses and expands.
-ZSH_HOSTILE = "setopt ksh_arrays sh_word_split warn_create_global nounset\n"
+# Options users set that change how plugin code parses and expands, plus an
+# existing not-found handler the snippet must chain onto.
+ZSH_HOSTILE = ("setopt ksh_arrays sh_word_split warn_create_global nounset\n"
+               "command_not_found_handler() { print -ru2 -- \"theirs: $1\"; return 127 }\n")
+# Ubuntu and Homebrew ship a not-found handler; PROMPT_COMMAND may be an
+# array (bash >= 5.1).
+BASH_HOSTILE = ("set -u\nshopt -s failglob\nPROMPT_COMMAND=(true)\n"
+                "command_not_found_handle() { printf 'theirs: %s\\n' \"$1\" >&2; return 127; }\n")
 
 for s in sys.argv[2:] or ["zsh", "bash"]:
     run(s)
-    if s == "zsh":
-        run(s, ZSH_HOSTILE)
+    run(s, ZSH_HOSTILE if s == "zsh" else BASH_HOSTILE)
 sys.exit(1 if fails else 0)

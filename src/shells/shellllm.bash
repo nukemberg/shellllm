@@ -137,7 +137,8 @@ alias '??'=__shellllm_qq
 if declare -F command_not_found_handle >/dev/null &&
   ! declare -F __shellllm_orig_cnf >/dev/null &&
   [[ $(declare -f command_not_found_handle) != *__shellllm* ]]; then
-  eval "__shellllm_orig_cnf $(declare -f command_not_found_handle | command tail -n +2)"
+  # `declare -f` prints "name () " then the body: keep the body, rename.
+  eval "__shellllm_orig_cnf () $(declare -f command_not_found_handle | command tail -n +2)"
 fi
 command_not_found_handle() {
   local st=127
