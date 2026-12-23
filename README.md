@@ -162,6 +162,51 @@ redact = true
 `bench/configs/` has more tier setups. `bench/eval.py` scores them for accuracy (fish and
 nu only so far); results are summarized in [docs/DESIGN.md](docs/DESIGN.md).
 
+## Local models
+
+Any server with an OpenAI-compatible chat API works (llama.cpp, Ollama, vLLM,
+LM Studio), through the `openai-compat` backend. Start the server, for example:
+
+```sh
+llama-server -m /path/to/model.gguf --port 8081
+```
+
+Then point a tier at it in `~/.config/shellllm/config.toml`:
+
+```toml
+[[tier]]
+backend = "openai-compat"
+base_url = "http://127.0.0.1:8081"   # without /v1; Ollama: http://127.0.0.1:11434
+model = "qwen3-4b-instruct-2507"     # Ollama: a name from `ollama list`
+temperature = 0.0
+max_tokens = 256
+
+# Optional cloud fallback. Leave it out to stay fully local.
+# [[tier]]
+# backend = "anthropic"
+# model = "claude-haiku-5-5"
+# effort = "low"
+# thinking = "disabled"
+```
+
+Restart the daemon with `pkill -f 'shellllm daemon'`. A local tier needs no API key.
+
+Thinking models can spend all of `max_tokens` before they answer. For Qwen3 on
+llama.cpp, turn thinking off in the tier:
+
+```toml
+extra = { chat_template_kwargs = { enable_thinking = false } }
+```
+
+Expect lower accuracy than with the default models. In our fish/nu eval, Qwen3-4B
+scored 28% and Qwen3-8B 53%, against 95% for Claude Haiku. The fallback tier only
+sees answers with bad syntax or unknown binaries, so invented flags get through:
+Qwen3-8B with a Haiku fallback scored 62%. Details are in
+[docs/DESIGN.md](docs/DESIGN.md).
+
+With a fallback tier configured, a request that fails locally is sent to the cloud,
+along with its context.
+
 ## Files
 
 | Path | What |
