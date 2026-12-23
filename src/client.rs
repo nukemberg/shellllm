@@ -14,7 +14,10 @@ use crate::proto::{Request, Response};
 
 /// End-to-end budget for the daemon's answer (all tiers).
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
-const SPAWN_WAIT: Duration = Duration::from_millis(300);
+/// Generous: the first launch after an install or upgrade is slow (macOS scans
+/// new binaries). Polling returns as soon as the socket is up, and a daemon
+/// that exits at startup is caught at once, so this only bounds a hang.
+const SPAWN_WAIT: Duration = Duration::from_secs(3);
 const SPAWN_POLL: Duration = Duration::from_millis(5);
 
 fn is_absent(e: &io::Error) -> bool {

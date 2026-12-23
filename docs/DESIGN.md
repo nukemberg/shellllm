@@ -21,9 +21,9 @@ One binary, two very different runtime profiles:
 1. take an exclusive `flock` on `<runtime_dir>/spawn.lock` (avoid two shells spawning two daemons),
 2. re-try connect (someone else may have won),
 3. spawn `shellllm daemon --detach` (`setsid`, stdio to the daemon log file),
-4. poll connect every 5 ms up to 300 ms, then send the request.
+4. poll connect every 5 ms up to 3 s (a first launch after install/upgrade can take >300 ms while macOS scans the new binary), then send the request.
 
-The daemon removes a stale socket on start, exits on `SIGTERM`/`SIGINT`, ignores `SIGHUP`, and runs in its own process group so ^C or closing the spawning terminal doesn't kill it. If the spawned daemon exits during startup (e.g. no API key) `ask` reports it immediately instead of waiting out the 300 ms.
+The daemon removes a stale socket on start, exits on `SIGTERM`/`SIGINT`, ignores `SIGHUP`, and runs in its own process group so ^C or closing the spawning terminal doesn't kill it. If the spawned daemon exits during startup (e.g. no API key) `ask` reports it immediately instead of waiting out the 3 s.
 
 **Measured (M0, release, macOS):** cold auto-spawn + request (dry-run) 23 ms; warm round trip p50 3.5 ms / p95 4.8 ms. First exec of a freshly built binary costs ~280 ms extra once (macOS scans new binaries).
 
@@ -319,6 +319,7 @@ Findings:
 - **Haiku plain text stays the default.** JSON mode is within noise on accuracy (one case) and costs ~240 ms p50; it stays opt-in. Sonnet is no better on this set and slower; it's the escalation tier, not tier 0.
 - **Local Qwen (4B/8B) is fast but not usable yet**, standalone or as tier 0. Their failures are mostly *semantic* — invented flags (`fd -size`, `string replace --in-place`), wrong nu columns (`ps | where memory`), bash `do` in fish — and the validators can only catch syntax and unknown binaries, so most wrong answers pass and never escalate. A local-first cascade saves ~300 ms p50 but drops accuracy from 95% to ~60%.
 - What would change that: a stronger local model (e.g. Qwen3-Coder-30B-A3B needs ~19 GB, too tight on 24 GB), or validators that check flags against `--help`/man pages. Neither is worth it now; revisit with usage data from the log.
+- zsh/bash (2026-12-23, 16 more cases, `SL_EVAL_SHELLS=zsh,bash`; several have GNU-only answers that are wrong on macOS): haiku-5.5 text **94%** (15/16; one multi-line answer rejected), json **97%** (15/16, one caveat: `fd --exec … {} +`). Every BSD trap was answered for macOS (`date -v-3d`, `stat -f`, `pbcopy`, `lsof -sTCP:LISTEN`), so the one-line zsh/bash prompt is enough for now. The run caught a validator bug: zsh glob qualifiers (`*.jpeg(N)`) read as a subshell running `N`.
 - Prompt work moved Haiku's nu score from 80% to 100% (open auto-parses, insert vs update, text output of externals, `uniq --count`). One nu example overlaps an eval case, so part of that gain is taught to the test.
 - The 30-case set is small: ±1 case is noise, and the judge itself varies by ~1 case between runs.
 

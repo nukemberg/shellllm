@@ -90,6 +90,28 @@ pub fn command_words(cmd: &str, shell: Shell) -> Vec<String> {
                 }
             }
             '#' if word.is_empty() => break, // comment
+            // bash/zsh: `(` glued to a word is a zsh glob qualifier
+            // (`*.jpeg(N)`), a bash extglob (`!(x)`) or an array (`a=(x y)`),
+            // never a command. Substitutions (`$(`, `<(`, `>(`, zsh `=(`) are.
+            '(' if matches!(shell, Shell::Bash | Shell::Zsh)
+                && !word.is_empty()
+                && !word.ends_with(['$', '<', '>'])
+                && word != "=" =>
+            {
+                word.push(c);
+                let mut depth = 1usize;
+                for q in chars.by_ref() {
+                    word.push(q);
+                    match q {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
             '{' if word.is_empty() || shell == Shell::Nu => {
                 flush(&mut word, &mut stages);
                 brace_depth = 1;
@@ -332,6 +354,30 @@ mod tests {
             words("if test -d x; then ls x; fi", Shell::Bash),
             ["test", "ls"]
         );
+    }
+
+    #[test]
+    fn posix_parens_glued_to_a_word_are_not_commands() {
+        // zsh glob qualifiers, bash extglobs, array literals.
+        assert_eq!(
+            words(
+                r#"for f in *.jpeg(N); do mv -n -- "$f" "${f%.jpeg}.jpg"; done"#,
+                Shell::Zsh
+            ),
+            ["mv"]
+        );
+        assert_eq!(words("ls -l *(.om[1,3])", Shell::Zsh), ["ls"]);
+        assert_eq!(words("rm -- !(*.rs|*.toml)", Shell::Bash), ["rm"]);
+        assert_eq!(words("arr=(a b c); echo ${arr[1]}", Shell::Bash), ["echo"]);
+        // Substitutions glued to a word still hold commands.
+        assert_eq!(words("echo x$(date +%s)", Shell::Bash), ["echo", "date"]);
+        assert_eq!(
+            words("diff <(ls a) <(ls b)", Shell::Bash),
+            ["diff", "ls", "ls"]
+        );
+        assert_eq!(words("vim =(curl -s x)", Shell::Zsh), ["vim", "curl"]);
+        // fish `a(b)` is a substitution: unchanged.
+        assert_eq!(words("echo x(date)", Shell::Fish), ["echo", "date"]);
     }
 
     #[test]

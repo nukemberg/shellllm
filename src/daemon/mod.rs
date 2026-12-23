@@ -171,7 +171,8 @@ pub fn run(socket: PathBuf) -> Result<()> {
             if let AnyBackend::Anthropic(a) = warm.first_tier() {
                 a.warm_up().await;
             }
-            warm.prewarm(&[Shell::Fish, Shell::Nu]).await;
+            warm.prewarm(&[Shell::Fish, Shell::Nu, Shell::Zsh, Shell::Bash])
+                .await;
         });
         serve(listener, router, shutdown_signal()).await;
         std::fs::remove_file(&socket).ok();

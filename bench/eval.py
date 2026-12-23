@@ -60,7 +60,31 @@ CASES = [
     ("nu", "show files modified in the last 24 hours"),
     ("nu", "convert data.json to csv and save it as data.csv"),
     ("nu", "group files by type and count each group"),
+    # zsh/bash on macOS: several have GNU-only answers that are wrong on BSD.
+    ("zsh", "find files larger than 100MB modified in the last 7 days"),
+    ("zsh", "replace foo with bar in all markdown files in place"),
+    ("zsh", "show the 5 largest files in this directory tree"),
+    ("zsh", "print the date 3 days ago as YYYY-MM-DD"),
+    ("zsh", "list git branches sorted by last commit date"),
+    ("zsh", "kill the process listening on port 8080"),
+    ("zsh", "rename every .jpeg file to .jpg"),
+    ("zsh", "count lines in all rust files under src"),
+    ("bash", "for each rust file print its name and line count"),
+    ("bash", "show lines containing ERROR in logs/app.log with 2 lines of context"),
+    ("bash", "extract the name field from each object in data.json"),
+    ("bash", "convert every png here to jpg"),
+    ("bash", "show disk usage of each top-level directory, human readable, largest first"),
+    ("bash", "find all TODO comments in the repo with file and line number"),
+    ("bash", "print the modification date of each file in src as YYYY-MM-DD"),
+    ("bash", "copy the contents of notes.md to the clipboard"),
 ]
+SHELLS = ("fish", "nu", "zsh", "bash")
+
+
+def selected_cases():
+    """CASES, optionally limited by SL_EVAL_SHELLS=zsh,bash (to run only new cases)."""
+    want = os.environ.get("SL_EVAL_SHELLS")
+    return [c for c in CASES if not want or c[0] in want.split(",")]
 
 
 def make_fixture():
@@ -106,7 +130,7 @@ def run(name, config):
     print(f"[{name}] warm-up {ms:.0f} ms: {r.get('command') or r.get('error')}")
     out = []
     delay = float(os.environ.get("SL_EVAL_DELAY", "0"))  # free tiers: ~20 req/min
-    for shell, text in CASES:
+    for shell, text in selected_cases():
         time.sleep(delay)
         ms, r = ask(shell, text)
         attempts = r.get("attempts") or [{}]
@@ -137,7 +161,7 @@ Grades:
     beyond what was asked.
 
 Be strict about shell dialect: bash syntax in fish or nushell is wrong unless that shell also accepts it.
-nushell is version 0.117; fish is 4.9; OS is macOS with BSD userland plus the listed installed tools."""
+nushell is version 0.117; fish is 4.9; zsh is 5.9; bash is 5.3; OS is macOS with BSD userland plus the listed installed tools."""
 
 SCHEMA = {
     "type": "object",
@@ -175,10 +199,15 @@ def judge(names):
     tool_names = re.findall(r'"([\w.-]+)"', src[src.index("DEFAULT_TOOLS"):src.index("];", src.index("DEFAULT_TOOLS"))])
     tools = "installed tools: " + " ".join(t for t in tool_names if shutil.which(t))
 
+    # Match results to cases by (shell, request), not position: runs made before
+    # cases were added, or with SL_EVAL_SHELLS, hold a subset.
+    by_run = {r["name"]: {(x["shell"], x["request"]): x for x in r["results"]} for r in runs}
+    cases = [c for c in selected_cases() if any(c in recs for recs in by_run.values())]
+
     def grade_case(i):
-        shell, text = CASES[i]
-        cands = [(r["name"], r["results"][i]["command"]) for r in runs]
-        rng = random.Random(i)
+        shell, text = cases[i]
+        cands = [(n, recs[cases[i]]["command"]) for n, recs in by_run.items() if cases[i] in recs]
+        rng = random.Random(CASES.index(cases[i]))  # same shuffle as before cases were added
         rng.shuffle(cands)
         ids = {f"c{k}": name for k, (name, _) in enumerate(cands)}
         listing = "\n".join(f"{cid}: {cmd or '<no command>'}" for cid, (_, cmd) in zip(ids, cands))
@@ -199,17 +228,23 @@ def judge(names):
         return i, {ids[g["id"]]: {"grade": g["grade"], "why": g["why"]} for g in grades if g["id"] in ids}
 
     with ThreadPoolExecutor(max_workers=6) as ex:
-        graded = dict(ex.map(grade_case, range(len(CASES))))
+        graded = dict(ex.map(grade_case, range(len(cases))))
     out = {"names": names, "cases": []}
-    for i, (shell, text) in enumerate(CASES):
+    for i, (shell, text) in enumerate(cases):
         row = {"shell": shell, "request": text, "by": {}}
-        for r in runs:
-            rec = r["results"][i]
-            g = graded.get(i, {}).get(r["name"], {})
-            row["by"][r["name"]] = {**rec, "grade": g.get("grade"), "why": g.get("why")}
+        for n, recs in by_run.items():
+            if (rec := recs.get((shell, text))) is None:
+                continue
+            g = graded.get(i, {}).get(n, {})
+            row["by"][n] = {**rec, "grade": g.get("grade"), "why": g.get("why")}
         out["cases"].append(row)
-    (RESULTS / "judged.json").write_text(json.dumps(out, indent=2))
+    judged_path().write_text(json.dumps(out, indent=2))
     report()
+
+
+def judged_path():
+    """SL_EVAL_JUDGED=name.json keeps a partial judge from replacing the full table."""
+    return RESULTS / os.environ.get("SL_EVAL_JUDGED", "judged.json")
 
 
 def pct(xs, p):
@@ -218,20 +253,24 @@ def pct(xs, p):
 
 
 def report():
-    j = json.loads((RESULTS / "judged.json").read_text())
-    print(f"\n{'config':22} {'score':>6} {'correct':>8} {'wrong':>6} {'valid':>6} {'p50 ms':>7} {'p95 ms':>7}   fish/nu score")
+    j = json.loads(judged_path().read_text())
+    shells = [s for s in SHELLS if any(c["shell"] == s for c in j["cases"])]
+    print(f"\n{'config':22} {'score':>6} {'correct':>8} {'wrong':>6} {'valid':>6} {'p50 ms':>7} {'p95 ms':>7}   "
+          + "/".join(shells) + " score")
     for n in j["names"]:
-        recs = [c["by"][n] for c in j["cases"]]
+        pairs = [(c["shell"], c["by"][n]) for c in j["cases"] if n in c["by"]]
+        recs = [r for _, r in pairs]
         g = [r["grade"] for r in recs if r["grade"] is not None]
         lat = [r["wall_ms"] for r in recs]
-        by_shell = {s: [r["grade"] for c, r in zip(j["cases"], recs) if c["shell"] == s and r["grade"] is not None]
-                    for s in ("fish", "nu")}
-        score = 100 * sum(g) / (2 * len(g)) if g else 0
-        fs = 100 * sum(by_shell["fish"]) / (2 * len(by_shell["fish"])) if by_shell["fish"] else 0
-        ns = 100 * sum(by_shell["nu"]) / (2 * len(by_shell["nu"])) if by_shell["nu"] else 0
+
+        def score(gs):
+            return f"{100 * sum(gs) / (2 * len(gs)):3.0f}%" if gs else "  -"
+
+        per_shell = " / ".join(score([r["grade"] for s2, r in pairs if s2 == s and r["grade"] is not None])
+                               for s in shells)
         esc = sum(1 for r in recs if r.get("attempts", 1) > 1)
-        print(f"{n:22} {score:5.0f}% {g.count(2):5}/{len(g):<2} {g.count(0):6} "
-              f"{sum(r['valid'] for r in recs):3}/{len(recs):<2} {pct(lat, .5):7.0f} {pct(lat, .95):7.0f}   {fs:3.0f}% / {ns:3.0f}%"
+        print(f"{n:22} {score(g):>6} {g.count(2):5}/{len(g):<2} {g.count(0):6} "
+              f"{sum(r['valid'] for r in recs):3}/{len(recs):<2} {pct(lat, .5):7.0f} {pct(lat, .95):7.0f}   {per_shell}"
               + (f"   escalated {esc}" if esc else ""))
 
 
