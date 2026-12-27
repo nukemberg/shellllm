@@ -19,6 +19,7 @@ test-shell:
     uv run -q tests/shell/fish_widget.py target/debug/shellllm
     uv run -q tests/shell/nu_widget.py target/debug/shellllm
     uv run -q tests/shell/posix_widget.py target/debug/shellllm
+    uv run -q tests/shell/ble_live.py target/debug/shellllm
 
 lint:
     cargo fmt --check

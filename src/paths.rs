@@ -18,6 +18,14 @@ fn home() -> PathBuf {
     env_dir("HOME").unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// `~/x` -> `$HOME/x`; anything else unchanged.
+pub fn expand_home(p: &str) -> PathBuf {
+    match p.strip_prefix("~/") {
+        Some(rest) => home().join(rest),
+        None => PathBuf::from(p),
+    }
+}
+
 fn uid() -> u32 {
     // Owner of $HOME is a dependency-free stand-in for getuid().
     fs::metadata(home()).map(|m| m.uid()).unwrap_or(0)

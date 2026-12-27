@@ -345,3 +345,40 @@ Same eval, 13 configs judged together. OpenRouter configs use `provider.sort = "
 \* mostly availability, not quality: qwen3.7-flash had 11/30 upstream 429s even with pacing; north-mini-code hit the 6 s budget 7 times. Free Gemma 4 (26B-A4B, 31B) failed 30/30 with 429s (upstream limits and OpenRouter's daily free cap); free Nemotron has no endpoint that doesn't train on prompts. **Free tiers are not usable for an interactive tool.**
 
 **DeepSeek V4.1 Flash matches Haiku's accuracy at ~2.5x lower latency**, confirmed on a second run (p50 544 / p95 859 ms, 30/30 valid, 23/30 answers identical to run 1). A `deepseek → haiku` cascade (`bench/configs/deepseek+haiku.toml`) ran p50 518 / p95 789 ms with zero escalations. Trade-offs vs. Haiku as default: needs an OpenRouter key (Haiku works with `ant` login), and prompts go to a third-party router and whichever non-retaining provider serves DeepSeek.
+
+## 13. Local tier with help (2026-12-27)
+
+Findings in §12 said small models fail on invented flags and that validators would have to know
+them. This adds four things, all outside the model:
+
+- **Man-page check** (`validate/flags.rs`): long options (and `find`'s single-dash words) that the
+  installed page does not mention are a validation failure. Runs `man`, never the command. No page = pass.
+- **Reference examples** (`knowledge.rs`): BM25 over tldr examples whose tools are installed, plus
+  similar past requests. Past requests come from what the user ran or picked, and from remote tiers;
+  unproven answers from local models are left out.
+- **`context = "minimal"`** for remote tiers. An earlier tier's rejected answer is not passed on either:
+  it can quote local context.
+- **Lists instead of one answer** (`suggest`): up to four candidates, streamed and validated one by one.
+
+Prompts now also name the distribution and system package manager, and fix mode rejects an answer that
+repeats the failed command.
+
+Measured on Arch, bash, RTX 5070, llama.cpp (Vulkan). 49 requests, plus 21 written after the
+changes were made (5 of them in Hebrew). Graded blind by Opus 5.6 (0/1/2); a list scores as its best entry.
+
+| config | 49 requests | 21 unseen | p50 ms |
+|---|---|---|---|
+| Gemma 4 E4B QAT Q4, before this change | 64% | - | 195 |
+| same, one answer | 66% | 76% | 271 |
+| same, list | **86%** | **86%** | 319 to the first |
+| Qwen2.5-Coder 7B Q4_K_M, before | 63% | - | 140 |
+| same, list | 74% | 79% | 189 |
+| Ornith 1.0 9B Q4_K_M, before | 51% | - | 257 |
+| Haiku 5.5, full context | 89% | - | 956 |
+| Haiku 5.5, minimal context | 89-90% | 95% | 930 |
+
+- The list is what makes a small model usable; examples and checks add little to a single answer
+  (64% to 66%, within noise).
+- Minimal context costs Haiku nothing on this set. Requests that depend on file names it was not given
+  ("open the log") will suffer; the set has few of those.
+- The remaining local failures are mostly missing `sudo` and `xargs` quoting.

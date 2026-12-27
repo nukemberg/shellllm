@@ -47,6 +47,14 @@ const SKIP_WORDS: &[&str] = &[
 /// Split a command line into the first word of every pipeline/sequence stage,
 /// including those inside `(...)` / `$(...)` substitutions.
 pub fn command_words(cmd: &str, shell: Shell) -> Vec<String> {
+    commands(cmd, shell)
+        .into_iter()
+        .map(|mut words| words.swap_remove(0))
+        .collect()
+}
+
+/// Like `command_words`, with each command's arguments after it.
+pub fn commands(cmd: &str, shell: Shell) -> Vec<Vec<String>> {
     let mut stages: Vec<Vec<String>> = vec![vec![]];
     let mut word = String::new();
     let mut chars = cmd.chars().peekable();
@@ -180,7 +188,9 @@ pub fn command_words(cmd: &str, shell: Shell) -> Vec<String> {
             if bare.starts_with(['>', '<']) {
                 break;
             }
-            out.push(bare.to_string());
+            let mut full = vec![bare.to_string()];
+            full.extend(words);
+            out.push(full);
             break;
         }
     }
@@ -305,6 +315,14 @@ mod tests {
         assert_eq!(words("a; b & c", Shell::Bash), ["a", "b", "c"]);
         assert_eq!(words("cmd 2>&1 | less", Shell::Bash), ["cmd", "less"]);
         assert_eq!(words("cmd &> log; tail log", Shell::Bash), ["cmd", "tail"]);
+    }
+
+    #[test]
+    fn commands_keep_arguments() {
+        assert_eq!(
+            commands("sudo fd -e rs | xargs -n 1 wc -l", Shell::Bash),
+            [vec!["fd", "-e", "rs"], vec!["wc", "-l"]]
+        );
     }
 
     #[test]

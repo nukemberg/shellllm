@@ -29,6 +29,7 @@ fn request(buffer: &str) -> Request {
         known_names: None,
         session: None,
         dry_run: false,
+        suggest: None,
     }
 }
 

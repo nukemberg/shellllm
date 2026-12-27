@@ -106,6 +106,23 @@ pub fn ask(req: &Request, socket: &Path, spawn: bool) -> io::Result<Response> {
     serde_json::from_str(&resp).map_err(io::Error::other)
 }
 
+/// Send a suggest request and hand over each candidate as it arrives.
+pub fn suggest(
+    req: &Request,
+    socket: &Path,
+    mut on: impl FnMut(crate::proto::Suggestion),
+) -> io::Result<()> {
+    let mut stream = connect(socket, true)?;
+    stream.set_read_timeout(Some(READ_TIMEOUT))?;
+    let mut line = serde_json::to_vec(req)?;
+    line.push(b'\n');
+    stream.write_all(&line)?;
+    for line in BufReader::new(stream).lines() {
+        on(serde_json::from_str(&line?).map_err(io::Error::other)?);
+    }
+    Ok(())
+}
+
 /// History arrives NUL-separated on stdin, newest first (fish `history --null`
 /// order). Returned most recent last, as the protocol expects.
 pub fn read_history(input: impl io::Read, max: usize) -> io::Result<Vec<String>> {

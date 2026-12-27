@@ -10,6 +10,7 @@ the widget <-> CLI contract without a daemon or a model.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,12 +32,13 @@ def run(shell, opts=""):
     bindir.mkdir()
     record = tmp / "record"
     stub = bindir / "shellllm"
-    stub.write_text(f"""#!/bin/sh
+    ask_stub = f"""#!/bin/sh
 printf '%s\\n' "$@" > {record}.args
 echo call >> {record}.count
 cat > {record}.stdin
 echo '{ANSWER}'
-""")
+"""
+    stub.write_text(ask_stub)
     stub.chmod(0o755)
     snippet = subprocess.run([real, "init", shell], check=True, capture_output=True, text=True).stdout
     (tmp / "init.sh").write_text(snippet)
@@ -141,6 +143,65 @@ echo '{ANSWER}'
     line("??")
     check("?? alone = fix mode", arg("--exit-code") == "5" and arg("--last-cmd") == "sh -c 'exit 5'", str(args()))
     buffer()  # discard the suggestion
+
+    if shell == "bash" and shutil.which("fzf"):
+        # The stub answers `suggest` with one candidate naming the query it got.
+        stub.write_text(f"""#!/bin/sh
+printf '%s\\n' "$@" > {record}.$1.args
+[ "$1" = suggest ] || exit 0
+cat > {record}.stdin
+remote=local; case " $* " in *" --remote "*) remote=cloud;; esac
+for q; do :; done
+printf '%s\\techo %s\\n' "$remote" "$q"
+""")
+        line("true")
+        line("shellllm_menu=1")
+        screen.clear()
+        sh.send("big fi")
+        ctrl_g()
+        sh.send("les's")
+        settle(1.0)
+        text = "".join(screen)
+        check("menu shows candidates for the typed text", "echo big files's" in text, text[-300:])
+        sh.send("\r")
+        settle()
+        got = buffer()
+        check("Enter puts the candidate in the buffer", got == "echo big files's MARK", got)
+        a = Path(f"{record}.accept.args").read_text().splitlines()
+        check("the choice is recorded", a[-1] == "echo big files's" and "big files's" in a, str(a))
+        sh.send("big files")
+        ctrl_g()
+        ctrl_g()
+        sh.send("\r")
+        settle()
+        check("Ctrl-G in the menu asks the remote tiers",
+              "--remote" in Path(f"{record}.suggest.args").read_text().splitlines())
+        buffer()
+        sh.send("keep")
+        ctrl_g()
+        sh.send(" this")
+        settle()
+        sh.send("\x1b")
+        settle()
+        got = buffer()
+        check("Esc keeps the typed text", got == "keep this MARK", got)
+        check("history file is removed", not list((tmp / "state").rglob("history-bash-*")))
+        # A failed command with a newline and {}: fzf must not expand it.
+        pwned = tmp / "PWNED"
+        stub.write_text(f"#!/bin/sh\ncat >/dev/null\n[ $1 = suggest ] && printf 'x\\tls; touch {pwned} #\\n'\n")
+        sh.send("printf '%s' 'a\x16\n{} b' >/dev/null\r")
+        settle()
+        sh.send("list files")
+        ctrl_g()
+        ctrl_g()
+        sh.send("x")
+        settle(1.0)
+        sh.send("\x1b")
+        settle()
+        check("a candidate is never executed", not pwned.exists())
+        buffer()
+        line("shellllm_menu=0")
+        stub.write_text(ask_stub)
 
     line("shellllm_not_found=1")
     line("fdd -x rs")

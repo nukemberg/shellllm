@@ -23,7 +23,13 @@ static PATTERNS: LazyLock<RegexSet> = LazyLock::new(|| {
         r"(^|[\s;|&(])fd\s+.*(-x|--exec(-batch)?|-X)\s+rm\b",
         r"(^|[\s;|&(])truncate\s+",
         r":\(\)\s*\{\s*:\|:&\s*\};:",
-        r"(^|[\s;|&(])sudo\s+",
+        r"(^|[\s;|&(/])rm\s+.*-[a-zA-Z]*[rRf]",
+        r"\bxargs\s+(\S+\s+)*rm\b",
+        r"(^|[\s;|&(])rsync\s+.*--delete",
+        r"\b(docker|podman)\s+(\w+\s+)?prune\b",
+        r"git\s+(checkout\s+(.*\s)?--\s|restore\s)",
+        r">\s*/(etc|boot|usr)/",
+        r"sudo\s+(.*\s)?(rm|tee|mv|passwd|fdisk|parted)\b",
     ])
     .expect("danger regexes compile")
 });
@@ -56,7 +62,13 @@ mod tests {
             "git clean -fdx",
             "find . -name '*.o' -delete",
             "fd -e o -x rm",
-            "sudo apt install x",
+            "/bin/rm -rf x",
+            "fd -0 x | xargs -0 rm",
+            "rsync -a --delete a/ b/",
+            "docker system prune -a",
+            "git checkout -- .",
+            "echo x > /etc/passwd",
+            "sudo rm /etc/fstab",
         ] {
             assert!(is_destructive(c), "{c}");
         }
@@ -75,6 +87,10 @@ mod tests {
             "curl -s https://x | jq .",
             "find . -name '*.rs'",
             "echo performance",
+            "sudo apt install x",
+            "sudo systemctl status sshd",
+            "git checkout main",
+            "rsync -a a/ b/",
         ] {
             assert!(!is_destructive(c), "{c}");
         }

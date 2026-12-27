@@ -39,6 +39,23 @@ enum Command {
     Daemon,
     /// Translate a request into a command; prints the command on stdout.
     Ask(AskArgs),
+    /// Print candidate commands as they are found: `source<TAB>command` lines.
+    Suggest {
+        /// Ask the remote tiers instead of the local ones.
+        #[arg(long)]
+        remote: bool,
+        #[command(flatten)]
+        ask: AskArgs,
+    },
+    /// Record that a suggestion was used, so later ones can learn from it.
+    Accept {
+        #[arg(long, value_enum)]
+        shell: Shell,
+        #[arg(long)]
+        request: String,
+        #[arg(allow_hyphen_values = true)]
+        command: String,
+    },
     /// Print the shell integration snippet.
     Init {
         #[arg(value_enum)]
@@ -238,7 +255,7 @@ struct AskArgs {
     buffer: Vec<String>,
 }
 
-fn ask(a: AskArgs) -> ExitCode {
+fn request(a: AskArgs) -> Request {
     let history = if a.history_stdin && !std::io::stdin().is_terminal() {
         match client::read_history(std::io::stdin().lock(), a.history_max) {
             Ok(h) => h,
@@ -255,7 +272,7 @@ fn ask(a: AskArgs) -> ExitCode {
             .map(|p| p.display().to_string())
             .unwrap_or_default()
     });
-    let req = Request {
+    Request {
         v: proto::VERSION,
         shell: a.shell.into(),
         shell_version: a.shell_version,
@@ -267,15 +284,58 @@ fn ask(a: AskArgs) -> ExitCode {
         known_names: None,
         session: a.session,
         dry_run: a.dry_run,
-    };
-    let resp = match client::ask(&req, &paths::socket_path(), !a.no_spawn) {
+        suggest: None,
+    }
+}
+
+fn suggest(remote: bool, a: AskArgs) -> ExitCode {
+    use proto::Suggest;
+    let json = a.json;
+    let mut req = request(a);
+    req.suggest = Some(if remote {
+        Suggest::Remote
+    } else {
+        Suggest::Local
+    });
+    let mut out = std::io::stdout().lock();
+    let result = client::suggest(&req, &paths::socket_path(), |s| {
+        use std::io::Write;
+        let _ = if json {
+            writeln!(out, "{}", serde_json::to_string(&s).unwrap_or_default())
+        } else if let Some(e) = &s.error {
+            let e: String = e.chars().filter(|c| !c.is_control()).collect();
+            eprintln!("shellllm: {}: {e}", s.source);
+            Ok(())
+        } else {
+            let risk = if s.tags.iter().any(|t| t == "destructive") {
+                "! "
+            } else {
+                ""
+            };
+            writeln!(out, "{risk}{}\t{}", s.source, s.command)
+        };
+        let _ = out.flush();
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("shellllm: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn ask(a: AskArgs) -> ExitCode {
+    let (spawn, json) = (!a.no_spawn, a.json || a.dry_run);
+    let req = request(a);
+    let resp = match client::ask(&req, &paths::socket_path(), spawn) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("shellllm: {e}");
             return ExitCode::FAILURE;
         }
     };
-    if a.json || a.dry_run {
+    if json {
         println!(
             "{}",
             serde_json::to_string_pretty(&resp).unwrap_or_default()
@@ -302,6 +362,22 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Ask(a) => ask(a),
+        Command::Suggest { remote, ask } => suggest(remote, ask),
+        Command::Accept {
+            shell,
+            request,
+            command,
+        } => {
+            let saved = shellllm::log::open(&paths::log_db())
+                .and_then(|c| shellllm::log::accept(&c, shell.into(), &request, &command));
+            match saved {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("shellllm accept: {e:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::Daemon => match daemon::run(paths::socket_path()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

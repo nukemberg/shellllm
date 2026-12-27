@@ -282,6 +282,56 @@ pub fn purge(c: &Connection) -> Result<u64> {
     Ok(n as u64)
 }
 
+/// Request/command pairs worth showing a local model, newest first: what the
+/// user ran, and answers from remote models (local ones are left out unless
+/// the user ran them, so a weak model does not learn from its own mistakes).
+pub fn learned(
+    c: &Connection,
+    shell: crate::proto::Shell,
+) -> Result<Vec<crate::knowledge::Example>> {
+    let mut q = c.prepare(
+        "SELECT request, COALESCE(final_cmd, suggestion), outcome, attempts_json FROM request
+         WHERE shell = ?1 AND suggestion IS NOT NULL AND error IS NULL
+           AND outcome != 'discarded' AND trim(request) != ''
+         ORDER BY id DESC LIMIT 2000",
+    )?;
+    let rows = q.query_map(params![shell.as_str()], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (request, command, outcome, attempts) = row?;
+        let used = matches!(outcome.as_str(), "accepted" | "edited");
+        let attempts: Vec<crate::proto::Attempt> =
+            serde_json::from_str(&attempts).unwrap_or_default();
+        let remote = attempts.iter().rfind(|a| a.ok).is_some_and(|a| !a.local);
+        if used || remote {
+            out.push(crate::knowledge::Example { request, command });
+        }
+    }
+    Ok(out)
+}
+
+/// The user picked `command` for `request` from the menu.
+pub fn accept(
+    c: &Connection,
+    shell: crate::proto::Shell,
+    request: &str,
+    command: &str,
+) -> Result<()> {
+    c.execute(
+        "INSERT INTO request (ts, shell, request, suggestion, attempts_json, total_ms, outcome, final_cmd)
+         VALUES (?1, ?2, ?3, ?4, '[]', 0, 'accepted', ?4)",
+        params![now(), shell.as_str(), request, command],
+    )?;
+    Ok(())
+}
+
 pub struct RecentRow {
     pub ts: i64,
     pub request: String,
@@ -329,6 +379,7 @@ mod tests {
             known_names: None,
             session: Some(session.into()),
             dry_run: false,
+            suggest: None,
         }
     }
 
@@ -436,5 +487,36 @@ mod tests {
         r.dry_run = true;
         record(&c, &r, &resp("ls", 0, 1), 1).unwrap();
         assert_eq!(summarize(&c, 0).unwrap().requests, 0);
+    }
+
+    #[test]
+    fn learned_skips_unproven_local_answers() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        let answer = |model: &str, cmd: &str| Response {
+            v: VERSION,
+            command: cmd.into(),
+            tier: Some(0),
+            attempts: vec![Attempt {
+                ok: true,
+                model: Some(model.into()),
+                local: model == "tiny",
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        record(&c, &req("a", &[], "from local"), &answer("tiny", "bad"), 1).unwrap();
+        record(
+            &c,
+            &req("b", &[], "from cloud"),
+            &answer("haiku", "good"),
+            2,
+        )
+        .unwrap();
+        accept(&c, Shell::Fish, "picked", "chosen").unwrap();
+        let got = learned(&c, Shell::Fish).unwrap();
+        let cmds: Vec<&str> = got.iter().map(|e| e.command.as_str()).collect();
+        assert_eq!(cmds, ["chosen", "good"]);
+        assert!(learned(&c, Shell::Bash).unwrap().is_empty());
     }
 }

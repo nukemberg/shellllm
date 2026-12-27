@@ -5,6 +5,7 @@ pub mod client;
 pub mod config;
 pub mod daemon;
 pub mod install;
+pub mod knowledge;
 pub mod log;
 pub mod paths;
 pub mod proto;

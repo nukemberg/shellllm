@@ -47,6 +47,30 @@ pub struct Request {
     pub session: Option<String>,
     #[serde(default)]
     pub dry_run: bool,
+    /// Stream several candidates (one `Suggestion` per line) instead of one answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggest: Option<Suggest>,
+}
+
+/// Who answers a suggest request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Suggest {
+    /// Past answers and tiers on this machine only: cheap enough to run on every pause.
+    Local,
+    /// The remaining tiers.
+    Remote,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub command: String,
+    /// `history`, or the model that wrote it.
+    pub source: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -58,6 +82,9 @@ pub struct Attempt {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Answered by a model on this machine.
+    #[serde(default)]
+    pub local: bool,
     #[serde(default)]
     pub tokens_in: u64,
     #[serde(default)]
@@ -115,6 +142,7 @@ mod tests {
             known_names: None,
             session: Some("nu:1".into()),
             dry_run: false,
+            suggest: None,
         };
         let line = serde_json::to_string(&r).unwrap();
         assert!(!line.contains('\n'), "must be one NDJSON line");

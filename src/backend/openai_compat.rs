@@ -94,6 +94,70 @@ fn strip_think(s: &str) -> &str {
     }
 }
 
+impl OpenAiCompat {
+    /// Like `complete`, but hands over each answer line as soon as it is done.
+    pub async fn stream_lines(
+        &self,
+        prompt: &Prompt,
+        lines: tokio::sync::mpsc::Sender<String>,
+    ) -> Result<(), BackendError> {
+        let mut body = self.payload(prompt);
+        body["stream"] = json!(true);
+        let mut rb = self
+            .http
+            .post(format!(
+                "{}/v1/chat/completions",
+                self.cfg.base_url.trim_end_matches('/')
+            ))
+            .json(&body);
+        if let Some(k) = &self.key {
+            rb = rb.bearer_auth(k);
+        }
+        let mut resp = rb.send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(BackendError::Api {
+                status: status.as_u16(),
+                message: resp.text().await?.chars().take(300).collect(),
+            });
+        }
+        let (mut wire, mut line) = (Vec::new(), String::new());
+        let mut thinking = false;
+        while let Some(chunk) = resp.chunk().await? {
+            wire.extend_from_slice(&chunk);
+            while let Some(i) = wire.iter().position(|b| *b == b'\n') {
+                let event: Vec<u8> = wire.drain(..=i).collect();
+                let event = String::from_utf8_lossy(&event);
+                let Some(data) = event.trim().strip_prefix("data:") else {
+                    continue;
+                };
+                let Ok(v) = serde_json::from_str::<Value>(data.trim()) else {
+                    continue; // [DONE]
+                };
+                line.push_str(v["choices"][0]["delta"]["content"].as_str().unwrap_or(""));
+                while let Some(j) = line.find('\n') {
+                    let done: String = line.drain(..=j).collect();
+                    match done.trim() {
+                        "<think>" => thinking = true,
+                        "</think>" => thinking = false,
+                        l if !thinking
+                            && !l.is_empty()
+                            && lines.send(l.to_string()).await.is_err() =>
+                        {
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if !thinking && !line.trim().is_empty() {
+            let _ = lines.send(line.trim().to_string()).await;
+        }
+        Ok(())
+    }
+}
+
 impl Backend for OpenAiCompat {
     fn name(&self) -> &str {
         &self.cfg.model
