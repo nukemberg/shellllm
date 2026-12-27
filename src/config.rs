@@ -52,6 +52,22 @@ pub struct TierConfig {
     /// `extra = { chat_template_kwargs = { enable_thinking = false } }`
     #[serde(default)]
     pub extra: Option<serde_json::Value>,
+    /// What this tier is told about the machine: full | minimal (the request,
+    /// shell, OS and installed tools; in fix mode also the failed command).
+    #[serde(default)]
+    pub context: ContextLevel,
+    /// Reference examples added to the prompt (0 = off). tldr pages for any
+    /// openai-compat tier; past requests only when `base_url` is loopback.
+    #[serde(default)]
+    pub examples: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ContextLevel {
+    #[default]
+    Full,
+    Minimal,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -68,6 +84,8 @@ pub struct RouterConfig {
     pub max_total_ms: u64,
     /// Append the rejected attempt and the reason when escalating.
     pub retry_with_reason: bool,
+    /// Reject long options that the command's man page does not mention.
+    pub check_flags: bool,
 }
 
 impl Default for RouterConfig {
@@ -75,6 +93,7 @@ impl Default for RouterConfig {
         RouterConfig {
             max_total_ms: 6000,
             retry_with_reason: true,
+            check_flags: true,
         }
     }
 }
@@ -87,6 +106,9 @@ pub struct ContextConfig {
     pub include_git: bool,
     pub tools: Vec<String>,
     pub hints: Vec<String>,
+    /// Extracted tldr pages (the directory holding `common/`), for tiers with
+    /// `examples`. Default: `~/.local/share/shellllm/tldr`.
+    pub tldr_dir: Option<String>,
 }
 
 impl Default for ContextConfig {
@@ -97,6 +119,7 @@ impl Default for ContextConfig {
             include_git: true,
             tools: DEFAULT_TOOLS.iter().map(|t| t.to_string()).collect(),
             hints: vec![],
+            tldr_dir: None,
         }
     }
 }
@@ -177,7 +200,25 @@ impl TierConfig {
             api_key_env: None,
             api_key_file: None,
             extra: None,
+            context: ContextLevel::Full,
+            examples: 0,
         }
+    }
+
+    /// Served from this machine, so prompts to it never leave it.
+    pub fn is_local(&self) -> bool {
+        let Some(url) = &self.base_url else {
+            return false;
+        };
+        self.backend == BackendKind::OpenaiCompat
+            && reqwest::Url::parse(url).is_ok_and(|u| match u.host_str() {
+                Some("localhost") => true,
+                Some(h) => h
+                    .trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback()),
+                None => false,
+            })
     }
 }
 
@@ -246,8 +287,11 @@ impl Config {
                         || t.extra.is_some()
                         || t.api_key_env.is_some()
                         || t.api_key_file.is_some()
+                        || t.examples > 0
                     {
-                        bail!("tier {i}: temperature/extra/api_key_env are openai-compat only");
+                        bail!(
+                            "tier {i}: temperature/extra/api_key_env/examples are openai-compat only"
+                        );
                     }
                 }
             }
@@ -331,6 +375,31 @@ output = "json"
         );
         assert_eq!(c.tiers[1].output, OutputMode::Json);
         assert!(Config::parse("[[tier]]\nbackend='openai-compat'\nmodel='m'").is_err());
+    }
+
+    #[test]
+    fn only_loopback_is_local() {
+        let tier = |url: &str| TierConfig {
+            backend: BackendKind::OpenaiCompat,
+            base_url: Some(url.into()),
+            ..TierConfig::anthropic("m")
+        };
+        for url in [
+            "http://127.0.0.1:8081",
+            "http://localhost:1",
+            "http://[::1]:1",
+        ] {
+            assert!(tier(url).is_local(), "{url}");
+        }
+        for url in [
+            "https://openrouter.ai/api",
+            "http://127.0.0.1.evil.com",
+            "http://192.168.1.5:80",
+            "http://127.0.0.1@evil.com/",
+        ] {
+            assert!(!tier(url).is_local(), "{url}");
+        }
+        assert!(!TierConfig::anthropic("m").is_local());
     }
 
     #[test]

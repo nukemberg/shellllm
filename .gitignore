@@ -11,3 +11,6 @@
 # Rust
 /target/
 .agentsh/
+
+# Python
+__pycache__/

@@ -45,6 +45,8 @@ pub fn sanitize_command(raw: &str) -> Result<String, SanitizeError> {
             '\n' | '\r' => return Err(SanitizeError::MultiLine),
             '\t' => out.push(' '),
             c if c.is_control() => {}
+            // Zero-width characters hide in a command.
+            '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}' => {}
             // Bidi overrides/isolates can disguise what a command does.
             '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {}
             c => out.push(c),

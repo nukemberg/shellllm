@@ -18,6 +18,14 @@ fn home() -> PathBuf {
     env_dir("HOME").unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// `~/x` -> `$HOME/x`; anything else unchanged.
+pub fn expand_home(p: &str) -> PathBuf {
+    match p.strip_prefix("~/") {
+        Some(rest) => home().join(rest),
+        None => PathBuf::from(p),
+    }
+}
+
 fn uid() -> u32 {
     // Owner of $HOME is a dependency-free stand-in for getuid().
     fs::metadata(home()).map(|m| m.uid()).unwrap_or(0)
@@ -32,6 +40,10 @@ pub fn runtime_dir() -> PathBuf {
     tmp.join(format!("{APP}-{}", uid()))
 }
 
+/// Output of the shell's `alias`, set by the shell snippets.
+pub const ALIASES_ENV: &str = "SHELLLLM_ALIASES";
+/// Shell functions used in the request, space separated.
+pub const NAMES_ENV: &str = "SHELLLLM_NAMES";
 /// Overrides the socket path (tests, multiple daemons).
 pub const SOCKET_ENV: &str = "SHELLLLM_SOCKET";
 

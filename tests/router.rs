@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use shellllm::backend::AnyBackend;
 use shellllm::backend::mock::Mock;
-use shellllm::config::RouterConfig;
+use shellllm::config::{ContextLevel, RouterConfig};
 use shellllm::daemon::Router;
-use shellllm::proto::{Request, Shell, VERSION};
+use shellllm::daemon::router::TierPolicy;
+use shellllm::proto::{Request, Shell, Suggest, VERSION};
 
 fn req(shell: Shell) -> Request {
     Request {
@@ -19,8 +20,10 @@ fn req(shell: Shell) -> Request {
         last_cmd: None,
         history: vec![],
         known_names: None,
+        aliases: vec![],
         session: None,
         dry_run: false,
+        suggest: None,
     }
 }
 
@@ -192,4 +195,147 @@ async fn auth_error_does_not_escalate() {
     assert_eq!(resp.attempts.len(), 1);
     assert!(resp.error.unwrap().contains("401"));
     assert!(next_seen.lock().unwrap().is_empty());
+}
+
+fn policy(local: bool, context: ContextLevel, examples: usize) -> TierPolicy {
+    TierPolicy {
+        local,
+        context,
+        examples,
+    }
+}
+
+/// Local context must not reach a minimal tier, not even through the answer
+/// that was rejected before it.
+#[tokio::test]
+async fn minimal_tier_never_sees_local_context() {
+    let (local, cloud) = (mock(&["fdd /srv/private-name"]), mock(&["ls -la"]));
+    let (seen_local, seen_cloud) = (local.seen(), cloud.seen());
+    let r = router(vec![local, cloud]).with_policies(vec![
+        policy(true, ContextLevel::Full, 0),
+        policy(false, ContextLevel::Minimal, 0),
+    ]);
+    let mut q = req(Shell::Bash);
+    q.cwd = "/srv/private-name".into();
+    q.history = vec!["ssh private-host".into()];
+    q.last_cmd = Some("cat private-file".into());
+    q.exit_code = Some(0);
+    let resp = r.answer(&q).await;
+    assert_eq!(resp.command, "ls -la");
+    let local = &seen_local.lock().unwrap()[0];
+    assert!(local.contains("private-name") && local.contains("private-host"));
+    let cloud = &seen_cloud.lock().unwrap()[0];
+    assert!(cloud.contains("request: list files"));
+    assert!(
+        !cloud.contains("private") && !cloud.contains("fdd"),
+        "{cloud}"
+    );
+}
+
+#[tokio::test]
+async fn suggest_asks_only_the_requested_side() {
+    let (local, cloud) = (mock(&["ls -l"]), mock(&["ls -la"]));
+    let (seen_local, seen_cloud) = (local.seen(), cloud.seen());
+    let r = router(vec![local, cloud]).with_policies(vec![
+        policy(true, ContextLevel::Full, 0),
+        policy(false, ContextLevel::Minimal, 0),
+    ]);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    r.suggest(&req(Shell::Bash), Suggest::Local, tx).await;
+    assert_eq!(rx.recv().await.unwrap().command, "ls -l");
+    assert!(rx.recv().await.is_none());
+    assert!(seen_cloud.lock().unwrap().is_empty());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    r.suggest(&req(Shell::Bash), Suggest::Remote, tx).await;
+    assert_eq!(rx.recv().await.unwrap().command, "ls -la");
+    assert_eq!(seen_local.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn fix_mode_rejects_the_failed_command() {
+    let r = router(vec![mock(&["ls --size"]), mock(&["ls -s"])]);
+    let mut q = req(Shell::Bash);
+    q.buffer = String::new();
+    q.last_cmd = Some("ls --size".into());
+    q.exit_code = Some(2);
+    let resp = r.answer(&q).await;
+    assert_eq!(resp.command, "ls -s");
+    let reason = resp.attempts[0].reason.as_deref().unwrap();
+    assert!(
+        reason.contains("this is the command that failed"),
+        "{reason}"
+    );
+}
+
+#[tokio::test]
+async fn an_alias_answers_before_any_model() {
+    let m = mock(&["claude update"]);
+    let seen = m.seen();
+    let r = router(vec![m]);
+    let mut q = req(Shell::Bash);
+    q.buffer = "update claude".into();
+    q.aliases = vec![(
+        "claude-update".into(),
+        "echo upgrading claude-desktop".into(),
+    )];
+    let resp = r.answer(&q).await;
+    assert_eq!(resp.command, "echo upgrading claude-desktop");
+    assert!(seen.lock().unwrap().is_empty(), "no model was needed");
+    // The same after the words were run and failed.
+    q.last_cmd = Some(std::mem::take(&mut q.buffer));
+    q.exit_code = Some(127);
+    assert_eq!(r.answer(&q).await.command, "echo upgrading claude-desktop");
+}
+
+#[tokio::test]
+async fn aliases_are_never_in_a_prompt() {
+    let m = mock(&["ls"]);
+    let seen = m.seen();
+    let mut q = req(Shell::Bash);
+    q.aliases = vec![("my-deploy".into(), "deploy --token hunter2".into())];
+    router(vec![m]).answer(&q).await;
+    let p = seen.lock().unwrap().join("");
+    assert!(!p.is_empty() && !p.contains("hunter2") && !p.contains("my-deploy"));
+}
+
+async fn explained(r: &Router, buffer: &str) -> Vec<(String, String)> {
+    let mut q = req(Shell::Bash);
+    q.buffer = buffer.into();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    r.suggest(&q, Suggest::Explain, tx).await;
+    let mut out = vec![];
+    while let Some(s) = rx.recv().await {
+        out.push((s.source, s.command));
+    }
+    out
+}
+
+#[tokio::test]
+async fn explain_is_one_line_about_the_whole_command_from_local_tiers() {
+    let (cloud, local) = (mock(&["never"]), mock(&["Lists /tmp in long format.", "?"]));
+    let cloud_seen = cloud.seen();
+    let r = router(vec![cloud, local]).with_policies(vec![
+        TierPolicy::default(),
+        TierPolicy {
+            local: true,
+            ..Default::default()
+        },
+    ]);
+    let ok = |s: &str| [("ok".to_string(), s.to_string())];
+    assert_eq!(
+        explained(&r, "ls -l /tmp").await,
+        ok("Lists /tmp in long format")
+    );
+    // The model does not know: no encyclopedia entry about `ls` instead.
+    assert_eq!(explained(&r, "ls frobnicate").await, ok("ls"));
+    // A certain mistake is reported instead, without a model.
+    let bad = explained(&r, "ls /tmp | no-such-tool-xyz x").await;
+    assert_eq!(
+        bad,
+        [(
+            "problem".into(),
+            "command not found: no-such-tool-xyz".into()
+        )]
+    );
+    assert!(cloud_seen.lock().unwrap().is_empty());
 }

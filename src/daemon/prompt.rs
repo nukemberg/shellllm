@@ -6,7 +6,9 @@
 
 use crate::backend::Prompt;
 use crate::config::ContextConfig;
+use crate::knowledge::Example;
 use crate::proto::{Request, Shell};
+use crate::validate::binaries::Resolver;
 
 const CONTRACT: &str = "\
 You translate a natural-language request into exactly one shell command line.
@@ -106,7 +108,10 @@ pub fn user_block_with(req: &Request, ctx: &ContextConfig, dir: &str) -> String 
         s.push_str(&format!(" {v}"));
     }
     s.push('\n');
-    s.push_str(&format!("os: {}\n", std::env::consts::OS));
+    s.push_str(&format!("os: {}\n", os_name()));
+    if let Some(p) = package_manager() {
+        s.push_str(&format!("package manager: {p}\n"));
+    }
     s.push_str(&format!("cwd: {}\n", req.cwd));
     s.push_str(dir);
     if let Some(last) = req.last_cmd.as_deref().filter(|c| !c.trim().is_empty()) {
@@ -128,6 +133,105 @@ pub fn user_block_with(req: &Request, ctx: &ContextConfig, dir: &str) -> String 
         s.push_str(&format!("\nrequest: {}\n", req.buffer.trim()));
     }
     s
+}
+
+/// `linux (Arch Linux, like arch)`: the distribution decides the package manager.
+fn os_name() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+        os_label(std::env::consts::OS, &release)
+    })
+}
+
+/// The system one, so "install x" does not become `pip install x`.
+fn package_manager() -> Option<&'static str> {
+    static PM: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *PM.get_or_init(|| {
+        let r = Resolver::new(
+            &std::env::var("PATH").unwrap_or_default(),
+            [],
+            [],
+            std::path::Path::new("/"),
+        );
+        [
+            "pacman",
+            "apt",
+            "dnf",
+            "zypper",
+            "apk",
+            "xbps-install",
+            "brew",
+        ]
+        .into_iter()
+        .find(|p| r.exists(p))
+    })
+}
+
+fn os_label(os: &str, release: &str) -> String {
+    let field = |k: &str| {
+        release.lines().find_map(|l| {
+            let v = l.strip_prefix(k)?.strip_prefix('=')?.trim_matches('"');
+            (!v.is_empty()).then(|| v.to_string())
+        })
+    };
+    match (field("PRETTY_NAME"), field("ID_LIKE")) {
+        (Some(name), Some(like)) => format!("{os} ({name}, like {like})"),
+        (Some(name), None) => format!("{os} ({name})"),
+        _ => os.to_string(),
+    }
+}
+
+/// For tiers with `context = "minimal"`: nothing about the directory, history or
+/// previous tiers. In fix mode the failed command is the request, so it stays.
+pub fn build_minimal(req: &Request, ctx: &ContextConfig, tools: &[String]) -> Prompt {
+    let mut r = req.clone();
+    r.cwd = String::new();
+    r.history.clear();
+    if !is_fix_mode(req) {
+        r.last_cmd = None;
+        r.exit_code = None;
+    }
+    let dir = match tools {
+        [] => String::new(),
+        t => format!("installed tools: {}\n", t.join(" ")),
+    };
+    Prompt {
+        system: system_prompt(req.shell, ctx),
+        user: user_block_with(&r, ctx, &dir).replacen("cwd: \n", "", 1),
+    }
+}
+
+/// Reference examples go before the request, which stays last.
+pub fn with_examples(base: &Prompt, title: &str, examples: &[Example]) -> Prompt {
+    if examples.is_empty() {
+        return base.clone();
+    }
+    let mut block = format!("\n{title}\n");
+    for e in examples {
+        block.push_str(&format!(
+            "  {} -> {}\n",
+            e.request.replace('\n', " "),
+            e.command.replace('\n', " ")
+        ));
+    }
+    let at = base.user.rfind("\nrequest: ").unwrap_or(base.user.len());
+    Prompt {
+        system: base.system.clone(),
+        user: format!("{}{block}{}", &base.user[..at], &base.user[at..]),
+    }
+}
+
+/// Ask for a short list instead of one command.
+pub fn as_list(base: &Prompt, n: usize) -> Prompt {
+    Prompt {
+        system: base.system.clone(),
+        user: format!(
+            "{}\nAnswer format override: up to {n} alternative command lines that each do the whole request, \
+             best first, one per line. Fewer is fine. No numbering, no prose.\n",
+            base.user
+        ),
+    }
 }
 
 pub fn build(req: &Request, ctx: &ContextConfig, dir: &str) -> Prompt {
@@ -164,8 +268,10 @@ mod tests {
             last_cmd: Some("git sttaus".into()),
             history: (1..=15).map(|i| format!("cmd{i}")).collect(),
             known_names: None,
+            aliases: vec![],
             session: None,
             dry_run: false,
+            suggest: None,
         }
     }
 
@@ -185,6 +291,44 @@ mod tests {
         r.exit_code = Some(1);
         assert!(is_fix_mode(&r));
         assert!(user_block(&r, &ContextConfig::default()).contains("last command failed"));
+    }
+
+    #[test]
+    fn os_label_names_the_distribution() {
+        assert_eq!(
+            os_label("linux", "NAME=x\nPRETTY_NAME=\"Omarchy\"\nID_LIKE=arch\n"),
+            "linux (Omarchy, like arch)"
+        );
+        assert_eq!(os_label("macos", ""), "macos");
+    }
+
+    #[test]
+    fn minimal_has_no_local_context() {
+        let mut r = req();
+        r.cwd = "/home/me/secret-project".into();
+        let c = ContextConfig::default();
+        let u = build_minimal(&r, &c, &["fd".into()]).user;
+        assert!(u.contains("request: list big files") && u.contains("installed tools: fd"));
+        for leak in ["secret-project", "cwd", "cmd15", "git sttaus", "exit code"] {
+            assert!(!u.contains(leak), "{leak} in {u}");
+        }
+        // Fix mode: the failed command is the request.
+        r.buffer = String::new();
+        r.exit_code = Some(1);
+        let u = build_minimal(&r, &c, &[]).user;
+        assert!(u.contains("git sttaus") && !u.contains("cmd15"));
+    }
+
+    #[test]
+    fn examples_go_before_the_request() {
+        let ex = [Example {
+            request: "big files".into(),
+            command: "fd -S +1g".into(),
+        }];
+        let base = build(&req(), &ContextConfig::default(), "");
+        let u = with_examples(&base, "examples:", &ex).user;
+        assert!(u.find("big files -> fd -S +1g").unwrap() < u.find("request: list big").unwrap());
+        assert_eq!(with_examples(&base, "examples:", &[]).user, base.user);
     }
 
     #[test]

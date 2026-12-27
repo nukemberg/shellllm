@@ -2,6 +2,7 @@
 //! See docs/DESIGN.md §1.
 
 pub mod context;
+pub mod explain;
 pub mod prompt;
 pub mod redact;
 pub mod router;
@@ -67,13 +68,34 @@ pub async fn serve(
 async fn handle_conn(stream: UnixStream, router: Arc<Router>) -> Result<()> {
     let (rd, mut wr) = stream.into_split();
     let mut line = String::new();
-    let n = BufReader::new(rd.take(MAX_REQUEST as u64))
-        .read_line(&mut line)
-        .await?;
+    let mut rd = BufReader::new(rd.take(MAX_REQUEST as u64));
+    let n = rd.read_line(&mut line).await?;
     if n == 0 {
         return Ok(());
     }
-    let resp = match serde_json::from_str::<Request>(&line) {
+    let parsed = serde_json::from_str::<Request>(&line);
+    if let Ok(req) = &parsed
+        && req.v == VERSION
+        && let Some(who) = req.suggest
+    {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let write = async {
+            while let Some(s) = rx.recv().await {
+                let mut out = serde_json::to_vec(&s)?;
+                out.push(b'\n');
+                wr.write_all(&out).await?;
+            }
+            wr.shutdown().await?;
+            anyhow::Ok(())
+        };
+        let mut byte = [0u8; 1];
+        // The menu kills its client on every keystroke: stop generating then.
+        return tokio::select! {
+            (_, r) = async { tokio::join!(router.suggest(req, who, tx), write) } => r,
+            _ = rd.read(&mut byte) => Ok(()),
+        };
+    }
+    let resp = match parsed {
         Ok(req) if req.v != VERSION => {
             Response::error(format!("protocol version {} not supported", req.v))
         }
@@ -129,19 +151,28 @@ pub fn build_router(cfg: &Config) -> Result<Router> {
                         max_tokens: t.max_tokens,
                         temperature: t.temperature,
                         api_key_env: t.api_key_env.clone(),
-                        api_key_file: t.api_key_file.as_deref().map(|f| {
-                            match (f.strip_prefix("~/"), std::env::var_os("HOME")) {
-                                (Some(rest), Some(h)) => std::path::PathBuf::from(h).join(rest),
-                                _ => std::path::PathBuf::from(f),
-                            }
-                        }),
+                        api_key_file: t.api_key_file.as_deref().map(crate::paths::expand_home),
                         extra: t.extra.clone(),
                     },
                 )?));
             }
         }
     }
+    let tldr = if cfg.tiers.iter().any(|t| t.examples > 0) {
+        let dir = match &cfg.context.tldr_dir {
+            Some(d) => crate::paths::expand_home(d),
+            None => crate::paths::data_dir().join("tldr"),
+        };
+        let t = crate::knowledge::Tldr::load(&dir);
+        eprintln!("{} tldr examples from {}", t.len(), dir.display());
+        t
+    } else {
+        Default::default()
+    };
     Ok(Router::new(tiers, cfg.router.clone())
+        .with_policies(cfg.tiers.iter().map(Into::into).collect())
+        .with_tldr(tldr)
+        .with_log_db(crate::paths::log_db())
         .with_context(cfg.context.clone())
         .with_redaction(cfg.privacy.redact))
 }

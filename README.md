@@ -162,6 +162,36 @@ redact = true
 `bench/configs/` has more tier setups. `bench/eval.py` scores them for accuracy (fish and
 nu only so far); results are summarized in [docs/DESIGN.md](docs/DESIGN.md).
 
+## Candidates while you type
+
+Needs a local tier (below) and bash. Two ways, both opt-in, set above the shellllm
+line in `~/.bashrc`:
+
+```sh
+shellllm_live=1    # with ble.sh: candidates appear below the line when you pause
+shellllm_menu=1    # with fzf: Ctrl-G opens a menu under the prompt instead
+```
+
+```
+$ apt install curl
+Alt-1  sudo pacman -S curl
+Alt-2  sudo pacman -Syu curl
+```
+
+- **Live** asks only when the line does not look like a command: an unknown first word,
+  or plain words after a known one. Alt-1 to Alt-4 insert a candidate. The shellllm line
+  must come before `ble-attach`.
+- **The menu** refreshes as you type. Ctrl-G inside it asks the remote tiers, Enter takes a
+  candidate, Esc keeps your text.
+- Typing only ever reaches tiers on this machine (`base_url` on loopback). Remote tiers are
+  asked when you press the key.
+- **A command that exists** gets a check mark and one line saying what it will do (from tldr when
+  it is a documented example, else from the local tier), or a certain mistake and its fix. Live only;
+  `shellllm_explain=0` turns it off.
+- "update X" is answered without a model when one of your aliases says it, or when mise or
+  Homebrew installed X.
+- What you pick is remembered in the local log and offered first next time.
+
 ## Local models
 
 Any server with an OpenAI-compatible chat API works (llama.cpp, Ollama, vLLM,
@@ -198,7 +228,43 @@ llama.cpp, turn thinking off in the tier:
 extra = { chat_template_kwargs = { enable_thinking = false } }
 ```
 
-Expect lower accuracy than with the default models. In our fish/nu eval, Qwen3-4B
+Small models do much better with help, so give a local tier reference examples and keep
+the remote one on a need-to-know basis:
+
+```toml
+[[tier]]                   # Ctrl-G asks this one first
+backend = "anthropic"
+model = "claude-haiku-5-5"
+effort = "low"
+thinking = "disabled"
+context = "minimal"        # request, shell, OS, package manager, installed tools, your `hints`; nothing else
+
+[[tier]]                   # live candidates and the menu; also the fallback when offline
+backend = "openai-compat"
+base_url = "http://127.0.0.1:8092"
+model = "gemma-4-e4b"
+temperature = 0.0
+max_tokens = 256
+examples = 6               # tldr pages + your own past requests that match
+```
+
+Knowledge flows one way. Answers from the remote tier are logged locally and shown to the
+local model when a similar request comes up; your directory, history and the local model's
+answers are never sent to a `minimal` tier. In fix mode the failed command is the request, so
+that is sent. Past requests are only ever added to prompts for a loopback `base_url`.
+
+The tldr pages are a download of about 3 MB:
+
+```sh
+mkdir -p ~/.local/share/shellllm/tldr && cd ~/.local/share/shellllm/tldr
+curl -fL https://github.com/tldr-pages/tldr/releases/latest/download/tldr-pages.en.zip -o t.zip
+unzip -q t.zip && rm t.zip
+```
+
+Every tier's answer is also checked for long options that the installed man page does not
+mention (`check_flags = false` under `[router]` turns that off).
+
+Without that help, expect lower accuracy than with the default models. In our fish/nu eval, Qwen3-4B
 scored 28% and Qwen3-8B 53%, against 95% for Claude Haiku. The fallback tier only
 sees answers with bad syntax or unknown binaries, so invented flags get through:
 Qwen3-8B with a Haiku fallback scored 62%. Details are in

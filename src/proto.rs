@@ -43,10 +43,40 @@ pub struct Request {
     /// Aliases and functions known to the shell; `None` means use the daemon's cache.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_names: Option<Vec<String>>,
+    /// (name, definition). Used on this machine only, never part of a prompt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     #[serde(default)]
     pub dry_run: bool,
+    /// Stream several candidates (one `Suggestion` per line) instead of one answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggest: Option<Suggest>,
+}
+
+/// Who answers a suggest request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Suggest {
+    /// Past answers and tiers on this machine only: cheap enough to run on every pause.
+    Local,
+    /// The remaining tiers.
+    Remote,
+    /// Say what the command line in the buffer does. This machine only.
+    /// `source` is then `ok`, `problem` or `try` (a better command).
+    Explain,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub command: String,
+    /// `history`, or the model that wrote it.
+    pub source: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -58,6 +88,9 @@ pub struct Attempt {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Answered by a model on this machine.
+    #[serde(default)]
+    pub local: bool,
     #[serde(default)]
     pub tokens_in: u64,
     #[serde(default)]
@@ -113,8 +146,10 @@ mod tests {
             last_cmd: Some("ls -Z".into()),
             history: vec!["a".into(), "b\nmulti".into()],
             known_names: None,
+            aliases: vec![],
             session: Some("nu:1".into()),
             dry_run: false,
+            suggest: None,
         };
         let line = serde_json::to_string(&r).unwrap();
         assert!(!line.contains('\n'), "must be one NDJSON line");
