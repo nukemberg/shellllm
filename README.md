@@ -185,6 +185,11 @@ Alt-2  sudo pacman -Syu curl
   candidate, Esc keeps your text.
 - Typing only ever reaches tiers on this machine (`base_url` on loopback). Remote tiers are
   asked when you press the key.
+- **A command that exists** gets a check mark and what it does (tldr, `whatis`, plus one sentence
+  about the arguments from the local tier), or a certain mistake and its fix. Live only;
+  `shellllm_explain=0` turns it off.
+- "update X" is answered without a model when one of your aliases says it, or when mise or
+  Homebrew installed X.
 - What you pick is remembered in the local log and offered first next time.
 
 ## Local models
