@@ -44,6 +44,9 @@ enum Command {
         /// Ask the remote tiers instead of the local ones.
         #[arg(long)]
         remote: bool,
+        /// Say what the given command line does instead, using this machine only.
+        #[arg(long, conflicts_with = "remote")]
+        explain: bool,
         #[command(flatten)]
         ask: AskArgs,
     },
@@ -281,7 +284,9 @@ fn request(a: AskArgs) -> Request {
         exit_code: a.exit_code,
         last_cmd: a.last_cmd.filter(|s| !s.is_empty()),
         history,
-        known_names: None,
+        known_names: std::env::var(paths::NAMES_ENV)
+            .ok()
+            .map(|s| s.split_whitespace().map(String::from).collect()),
         // Not an argument: definitions may hold secrets, arguments show in `ps`.
         aliases: std::env::var(paths::ALIASES_ENV)
             .map(|s| shellllm::installed::parse_aliases(&s))
@@ -292,15 +297,10 @@ fn request(a: AskArgs) -> Request {
     }
 }
 
-fn suggest(remote: bool, a: AskArgs) -> ExitCode {
-    use proto::Suggest;
+fn suggest(who: proto::Suggest, a: AskArgs) -> ExitCode {
     let json = a.json;
     let mut req = request(a);
-    req.suggest = Some(if remote {
-        Suggest::Remote
-    } else {
-        Suggest::Local
-    });
+    req.suggest = Some(who);
     let mut out = std::io::stdout().lock();
     let result = client::suggest(&req, &paths::socket_path(), |s| {
         use std::io::Write;
@@ -366,7 +366,18 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Ask(a) => ask(a),
-        Command::Suggest { remote, ask } => suggest(remote, ask),
+        Command::Suggest {
+            remote,
+            explain,
+            ask,
+        } => suggest(
+            match (remote, explain) {
+                (true, _) => proto::Suggest::Remote,
+                (_, true) => proto::Suggest::Explain,
+                _ => proto::Suggest::Local,
+            },
+            ask,
+        ),
         Command::Accept {
             shell,
             request,

@@ -2,6 +2,7 @@
 //! See docs/DESIGN.md §1.
 
 pub mod context;
+pub mod explain;
 pub mod prompt;
 pub mod redact;
 pub mod router;

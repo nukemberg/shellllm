@@ -297,3 +297,50 @@ async fn aliases_are_never_in_a_prompt() {
     let p = seen.lock().unwrap().join("");
     assert!(!p.is_empty() && !p.contains("hunter2") && !p.contains("my-deploy"));
 }
+
+async fn explained(r: &Router, buffer: &str) -> Vec<(String, String)> {
+    let mut q = req(Shell::Bash);
+    q.buffer = buffer.into();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    r.suggest(&q, Suggest::Explain, tx).await;
+    let mut out = vec![];
+    while let Some(s) = rx.recv().await {
+        out.push((s.source, s.command));
+    }
+    out
+}
+
+#[tokio::test]
+async fn explain_asks_only_local_tiers_and_only_about_arguments() {
+    let (cloud, local) = (mock(&["never"]), mock(&["Lists /tmp in long format."]));
+    let (cloud_seen, local_seen) = (cloud.seen(), local.seen());
+    let r = router(vec![cloud, local]).with_policies(vec![
+        TierPolicy::default(),
+        TierPolicy {
+            local: true,
+            ..Default::default()
+        },
+    ]);
+    let bare = explained(&r, "ls").await;
+    assert_eq!(bare.len(), 1, "{bare:?}");
+    assert_eq!(bare[0].0, "ok");
+    assert!(
+        local_seen.lock().unwrap().is_empty(),
+        "no model for a bare command"
+    );
+    let full = explained(&r, "ls -l /tmp").await;
+    assert_eq!(
+        full[1],
+        ("note".into(), "Lists /tmp in long format.".into())
+    );
+    assert!(cloud_seen.lock().unwrap().is_empty());
+    // A certain mistake is reported instead, without a model.
+    let bad = explained(&r, "ls /tmp | no-such-tool-xyz x").await;
+    assert_eq!(
+        bad,
+        [(
+            "problem".into(),
+            "command not found: no-such-tool-xyz".into()
+        )]
+    );
+}

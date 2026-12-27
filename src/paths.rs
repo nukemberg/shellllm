@@ -42,6 +42,8 @@ pub fn runtime_dir() -> PathBuf {
 
 /// Output of the shell's `alias`, set by the shell snippets.
 pub const ALIASES_ENV: &str = "SHELLLLM_ALIASES";
+/// Shell functions used in the request, space separated.
+pub const NAMES_ENV: &str = "SHELLLLM_NAMES";
 /// Overrides the socket path (tests, multiple daemons).
 pub const SOCKET_ENV: &str = "SHELLLLM_SOCKET";
 

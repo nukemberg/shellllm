@@ -51,6 +51,8 @@ pub struct Tldr {
     docs: Vec<Doc>,
     postings: HashMap<String, Vec<usize>>,
     avg_len: f32,
+    /// Page title (`git commit`) -> what the command is for, and its examples.
+    pages: HashMap<String, (String, Vec<Example>)>,
 }
 
 /// `{{[-l|--long]}}` -> `--long`, `{{path/to/file}}` -> `path/to/file`.
@@ -124,6 +126,10 @@ impl Tldr {
 
     fn add_page(&mut self, text: &str) {
         let (about, examples) = parse_page(text);
+        if let Some(title) = text.lines().find_map(|l| l.strip_prefix("# ")) {
+            self.pages
+                .insert(title.trim().to_string(), (about.clone(), examples.clone()));
+        }
         for ex in examples {
             let mut tf: HashMap<String, f32> = HashMap::new();
             // What the example does counts most, then the command, then the page.
@@ -152,6 +158,15 @@ impl Tldr {
 
     pub fn is_empty(&self) -> bool {
         self.docs.is_empty()
+    }
+
+    /// The page for a command line, the most specific one: (title, about, examples).
+    pub fn page(&self, words: &[String]) -> Option<(String, &str, &[Example])> {
+        (1..=words.len().min(3)).rev().find_map(|n| {
+            let title = words[..n].join(" ");
+            let (about, ex) = self.pages.get(&title)?;
+            Some((title, about.as_str(), ex.as_slice()))
+        })
     }
 
     /// Best `n` examples whose commands are all installed, at most two per tool.
@@ -251,6 +266,16 @@ mod tests {
             "create a gzipped archive and write it to a file"
         );
         assert_eq!(ex[1].command, "tar --list --file a.tar");
+    }
+
+    #[test]
+    fn the_most_specific_page_wins() {
+        let mut t = index();
+        t.add_page("# tar create\n\n> Make one.\n");
+        let w = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(t.page(&w("tar create x")).unwrap().1, "Make one.");
+        assert_eq!(t.page(&w("tar -tf x")).unwrap().1, "Archiving utility.");
+        assert!(t.page(&w("other x")).is_none());
     }
 
     #[test]

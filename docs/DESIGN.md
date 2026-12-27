@@ -396,3 +396,14 @@ only prints "managed by a package manager" and exits 0, so no validator catches 
 
 These run first; when one matches, no tier is asked. Not covered: programs from the system package manager
 (left to the model), and fish and nu aliases.
+
+## 15. What an existing command does (2026-12-27)
+
+For a line that starts with a command that exists, `suggest --explain` returns a check mark with the tool's (or
+subcommand's) description, and one sentence about this exact line. `daemon/explain.rs`:
+
+- The description comes from tldr, then `whatis`, then the shell's `help`; aliases are looked through.
+- Certain mistakes come instead of it: an unknown command later in the line, an option the man page lacks (never
+  the word being typed), a self-update of a tool that mise or Homebrew owns, with the right command as Alt-1.
+- The sentence comes from a local tier, only when there are arguments and the tool has a description (else a
+  model guesses from the name). Remote tiers are never asked. It can be wrong in details, so it is shown dimmed.

@@ -63,6 +63,9 @@ pub enum Suggest {
     Local,
     /// The remaining tiers.
     Remote,
+    /// Say what the command line in the buffer does. This machine only.
+    /// `source` is then `ok`, `problem`, `note` or `try` (a better command).
+    Explain,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

@@ -32,6 +32,7 @@ echo "$@" >> {tmp}/calls
 [ "$1" = suggest ] || exit 0
 for q; do :; done
 cat >/dev/null
+case "$*" in *--explain*"bash upgrade") printf 'problem\\tnot like this\\ntry\\techo better\\n'; exit;; *--explain*) printf 'ok\\ttool: does %s\\nnote\\tmore words\\n' "$q"; exit;; esac
 case "$q" in *slow*) sleep 3;; *drip*) for i in 1 2 3 4 5; do printf 'local\\techo old%s\\n' $i; sleep 0.4; done; echo end >> {tmp}/finished; exit;; esac
 printf 'local\\techo one %s\\n' "$q"; sleep 0.2; printf '! local\\trm two\\n'
 """)
@@ -90,7 +91,7 @@ def clear():
 settle(6)
 sh.send("echo hi there")
 settle(1.2)
-check("a normal command asks nothing", not calls())
+check("a command that exists is explained", "PROMPT> echo hi there\n✓ tool: does echo hi there\n  more words" in text() and "Alt-" not in text())
 clear()
 sh.send("biggest files here")
 settle(1.6)
@@ -139,7 +140,14 @@ clear()
 n = len(calls())
 sh.send("find . -name x -type f")
 settle(1.2)
-check("real arguments do not", len(calls()) == n)
+check("real arguments are explained", len(calls()) == n + 1 and "--explain" in calls()[-1])
+clear()
+sh.send("bash upgrade")
+settle(1.6)
+check("a problem comes with a better command", "✗ not like this\nAlt-1  echo better" in text())
+sh.send("\x1b1")
+settle(0.8)
+check("which Alt-1 inserts", "PROMPT> echo better" in text())
 clear()
 sh.send("grey words here")
 settle(1.8)

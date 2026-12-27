@@ -22,6 +22,8 @@
 #   shellllm_live=1          under ble.sh: when you pause while typing something
 #                            that is not a command, show candidates from the local
 #                            tiers below the line. Alt-1 .. Alt-4 insert one.
+#                            For a command that exists: a check mark and what it does.
+#   shellllm_explain=0       leave that last part out
 # Nothing generated is ever executed: it only goes into the buffer.
 
 if [[ $- == *i* ]] && ((BASH_VERSINFO[0] >= 4)); then
@@ -222,6 +224,24 @@ command_not_found_handle() {
 
 # --- live candidates (ble.sh only: plain readline cannot draw below the line) ---
 
+# Asks for an explanation instead? The line starts with a command that exists.
+__shellllm_live_known() {
+  local -a w
+  [[ ${shellllm_explain:-1} != 0 && $1 != *$'\n'* ]] || return 1
+  read -ra w <<<"$1"
+  ((${#w[@]})) && [[ ${w[0]} != '??' ]] && builtin type -t -- "${w[0]}" >/dev/null
+}
+
+# Shell functions among the words of $1: the daemon cannot know them.
+__shellllm_live_names() {
+  local -a w
+  local i
+  read -ra w <<<"$1"
+  for i in "${w[@]}"; do
+    [[ $(builtin type -t -- "$i") != function ]] || printf '%s ' "$i"
+  done
+}
+
 # Worth asking about? Unknown first word (a sentence, a typo, a tool from another
 # system), or a known one followed by plain words ("find files bigger than 1gb").
 __shellllm_live_wants() {
@@ -259,7 +279,12 @@ __shellllm_live_idle() {
     return 0
   fi
   # The text changed: whatever is shown or running is about the old one.
-  if ! __shellllm_live_wants "$text"; then
+  local -a flag=()
+  if __shellllm_live_wants "$text"; then
+    :
+  elif __shellllm_live_known "$text"; then
+    flag=(--explain)
+  else
     __shellllm_live_text=$text
     __shellllm_live_stop
     __shellllm_live_clear
@@ -274,7 +299,8 @@ __shellllm_live_idle() {
   (umask 077 && command mkdir -p -m 700 -- "${file%/*}" && : >|"$file") || return 0
   # The pid must be the client's own: killing it cancels the generation.
   __shellllm_live_pid=$(
-    (SHELLLLM_ALIASES=$(alias) exec shellllm suggest --shell bash --shell-version "$BASH_VERSION" --cwd "$PWD" \
+    (SHELLLLM_ALIASES=$(alias) SHELLLLM_NAMES=$(__shellllm_live_names "$text") \
+      exec shellllm suggest "${flag[@]}" --shell bash --shell-version "$BASH_VERSION" --cwd "$PWD" \
       --session "bash:$$" --history-stdin -- "$text" < <(__shellllm_history) >|"$file" 2>/dev/null) &
     echo "$!"
   )
@@ -292,8 +318,16 @@ __shellllm_live_show() {
     __shellllm_live_cmds=()
     for i in "${!lines[@]}"; do
       cmd=${lines[i]#*$'\t'}
-      __shellllm_live_cmds[i]=$cmd
-      text+="${text:+$'\n'}$esc[36mAlt-$((i + 1))$esc[m  $cmd"
+      text+=${text:+$'\n'}
+      case ${lines[i]#'! '} in
+        ok$'\t'*) text+="$esc[32m✓$esc[m ${cmd::COLUMNS-14}" ;;
+        problem$'\t'*) text+="$esc[31m✗$esc[m ${cmd::COLUMNS-4}" ;;
+        note$'\t'*) text+="  $esc[2m${cmd::COLUMNS-4}$esc[m" ;;
+        *)
+          __shellllm_live_cmds+=("$cmd")
+          text+="$esc[36mAlt-${#__shellllm_live_cmds[@]}$esc[m  $cmd"
+          ;;
+      esac
       [[ ${lines[i]} == '! '* ]] && text+="  $esc[31m(careful)$esc[m"
     done
     __shellllm_live_shown=${lines[*]}

@@ -52,6 +52,7 @@ pub fn parse_aliases(text: &str) -> Vec<(String, String)> {
 /// Definitions of aliases that say what the request says: the request has every
 /// word of the name (at least two), and no word that the alias does not have.
 fn matching_aliases(query: &str, aliases: &[(String, String)]) -> Vec<String> {
+    let tokens = |s: &str| tokens(&s.to_lowercase().replace("upgrade", "update"));
     let want = tokens(query);
     aliases
         .iter()
@@ -153,7 +154,12 @@ mod tests {
         let a = parse_aliases(
             "alias claude-update='sudo pacman -S claude-desktop'\nalias d='docker'\nalias update='x'",
         );
-        for q in ["update claude", "Update Claude desktop", "claude update"] {
+        for q in [
+            "update claude",
+            "Update Claude desktop",
+            "claude update",
+            "upgrade claude",
+        ] {
             assert_eq!(
                 matching_aliases(q, &a),
                 ["sudo pacman -S claude-desktop"],

@@ -50,11 +50,11 @@ impl From<&TierConfig> for TierPolicy {
 }
 
 pub struct Router {
-    policies: Vec<TierPolicy>,
-    tldr: Tldr,
+    pub(super) policies: Vec<TierPolicy>,
+    pub(super) tldr: Tldr,
     log_db: Option<std::path::PathBuf>,
-    man: ManPages,
-    tiers: Vec<AnyBackend>,
+    pub(super) man: ManPages,
+    pub(super) tiers: Vec<AnyBackend>,
     cfg: RouterConfig,
     ctx: ContextConfig,
     redact: bool,
@@ -144,7 +144,7 @@ impl Router {
 
     /// The single choke point: every prompt sent to (or shown as) a provider
     /// payload passes through here.
-    fn outgoing(&self, p: &Prompt) -> Prompt {
+    pub(super) fn outgoing(&self, p: &Prompt) -> Prompt {
         if !self.redact {
             return p.clone();
         }
@@ -171,7 +171,7 @@ impl Router {
         }
     }
 
-    async fn builtins_for(&self, shell: Shell) -> Arc<Vec<String>> {
+    pub(super) async fn builtins_for(&self, shell: Shell) -> Arc<Vec<String>> {
         if let Some(b) = self.builtins.lock().unwrap().get(&shell) {
             return b.clone();
         }
@@ -183,7 +183,7 @@ impl Router {
         names
     }
 
-    async fn resolver(&self, req: &Request) -> Resolver {
+    pub(super) async fn resolver(&self, req: &Request) -> Resolver {
         let builtins = self.builtins_for(req.shell).await;
         Resolver::new(
             &std::env::var("PATH").unwrap_or_default(),
@@ -260,6 +260,9 @@ impl Router {
     pub async fn suggest(&self, req: &Request, who: Suggest, tx: mpsc::Sender<Suggestion>) {
         if Self::query(req).trim().is_empty() {
             return;
+        }
+        if who == Suggest::Explain {
+            return self.explain(req, tx).await;
         }
         if who == Suggest::Local {
             let known = self.known(req).await;
