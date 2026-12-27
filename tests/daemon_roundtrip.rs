@@ -27,6 +27,7 @@ fn request(buffer: &str) -> Request {
         last_cmd: None,
         history: vec![],
         known_names: None,
+        aliases: vec![],
         session: None,
         dry_run: false,
         suggest: None,

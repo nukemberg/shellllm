@@ -57,7 +57,7 @@ __shellllm_ask() {
   shift 2
   # $history lists newest first, which is what --history-stdin wants.
   print -rNC1 -- "${(@)${(@v)history}[1,10]}" |
-    command shellllm ask --shell zsh --shell-version $ZSH_VERSION --cwd $PWD \
+    SHELLLLM_ALIASES=$(alias) command shellllm ask --shell zsh --shell-version $ZSH_VERSION --cwd $PWD \
       --exit-code $code --last-cmd "$last" --session zsh:$$ --history-stdin -- "$@"
 }
 

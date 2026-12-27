@@ -20,6 +20,7 @@ fn req(shell: Shell) -> Request {
         last_cmd: None,
         history: vec![],
         known_names: None,
+        aliases: vec![],
         session: None,
         dry_run: false,
         suggest: None,
@@ -264,4 +265,35 @@ async fn fix_mode_rejects_the_failed_command() {
         reason.contains("this is the command that failed"),
         "{reason}"
     );
+}
+
+#[tokio::test]
+async fn an_alias_answers_before_any_model() {
+    let m = mock(&["claude update"]);
+    let seen = m.seen();
+    let r = router(vec![m]);
+    let mut q = req(Shell::Bash);
+    q.buffer = "update claude".into();
+    q.aliases = vec![(
+        "claude-update".into(),
+        "echo upgrading claude-desktop".into(),
+    )];
+    let resp = r.answer(&q).await;
+    assert_eq!(resp.command, "echo upgrading claude-desktop");
+    assert!(seen.lock().unwrap().is_empty(), "no model was needed");
+    // The same after the words were run and failed.
+    q.last_cmd = Some(std::mem::take(&mut q.buffer));
+    q.exit_code = Some(127);
+    assert_eq!(r.answer(&q).await.command, "echo upgrading claude-desktop");
+}
+
+#[tokio::test]
+async fn aliases_are_never_in_a_prompt() {
+    let m = mock(&["ls"]);
+    let seen = m.seen();
+    let mut q = req(Shell::Bash);
+    q.aliases = vec![("my-deploy".into(), "deploy --token hunter2".into())];
+    router(vec![m]).answer(&q).await;
+    let p = seen.lock().unwrap().join("");
+    assert!(!p.is_empty() && !p.contains("hunter2") && !p.contains("my-deploy"));
 }

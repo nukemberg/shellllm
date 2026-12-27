@@ -102,7 +102,7 @@ __shellllm_ask() {
   local code=$1 last=$2
   shift 2
   __shellllm_history |
-    command shellllm ask --shell bash --shell-version "$BASH_VERSION" --cwd "$PWD" \
+    SHELLLLM_ALIASES=$(alias) command shellllm ask --shell bash --shell-version "$BASH_VERSION" --cwd "$PWD" \
       --exit-code "$code" --last-cmd "$last" --session "bash:$$" --history-stdin -- "$@"
 }
 
@@ -130,7 +130,7 @@ __shellllm_pick() {
   cmd+=' --exit-code "$SHELLLLM_CODE" --last-cmd "$SHELLLLM_LAST" --session "$SHELLLLM_SESSION"'
   cmd+=' --history-stdin'
   local from='<"$SHELLLLM_HIST" 2>/dev/null'
-  out=$(SHELLLLM_VER=$BASH_VERSION SHELLLLM_CODE=$1 SHELLLLM_LAST=${__shellllm_last_cmd-} \
+  out=$(SHELLLLM_ALIASES=$(alias) SHELLLLM_VER=$BASH_VERSION SHELLLLM_CODE=$1 SHELLLLM_LAST=${__shellllm_last_cmd-} \
     SHELLLLM_SESSION=bash:$$ SHELLLLM_HIST=$hist \
     FZF_DEFAULT_OPTS='' FZF_DEFAULT_OPTS_FILE='' FZF_DEFAULT_COMMAND=: command fzf \
     --with-shell 'bash -c' --disabled --no-sort --no-multi --height=8 --layout=reverse \
@@ -271,7 +271,7 @@ __shellllm_live_idle() {
   (umask 077 && command mkdir -p -m 700 -- "${file%/*}" && : >|"$file") || return 0
   # The pid must be the client's own: killing it cancels the generation.
   __shellllm_live_pid=$(
-    (exec shellllm suggest --shell bash --shell-version "$BASH_VERSION" --cwd "$PWD" \
+    (SHELLLLM_ALIASES=$(alias) exec shellllm suggest --shell bash --shell-version "$BASH_VERSION" --cwd "$PWD" \
       --session "bash:$$" --history-stdin -- "$text" < <(__shellllm_history) >|"$file" 2>/dev/null) &
     echo "$!"
   )

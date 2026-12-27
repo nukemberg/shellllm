@@ -268,6 +268,7 @@ mod tests {
             last_cmd: Some("git sttaus".into()),
             history: (1..=15).map(|i| format!("cmd{i}")).collect(),
             known_names: None,
+            aliases: vec![],
             session: None,
             dry_run: false,
             suggest: None,

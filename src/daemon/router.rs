@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 
 use crate::backend::{AnyBackend, Backend, BackendError, Prompt};
 use crate::config::{ContextConfig, ContextLevel, RouterConfig, TierConfig};
+use crate::installed;
 use crate::knowledge::{self, Example, Tldr};
 use crate::log::Logger;
 use crate::proto::{Attempt, Request, Response, Shell, Suggest, Suggestion, VERSION};
@@ -201,6 +202,21 @@ impl Router {
         }
     }
 
+    /// Validated answers that need no model: the user's aliases, tool managers.
+    async fn known(&self, req: &Request) -> Vec<Candidate> {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let mut out: Vec<Candidate> = Vec::new();
+        for command in installed::answers(Self::query(req), &req.aliases, &path) {
+            if let Ok(c) = self.validate(req, &command).await
+                && c.verdict.ok()
+                && !out.iter().any(|o| o.command == c.command)
+            {
+                out.push(c);
+            }
+        }
+        out
+    }
+
     fn learned(&self, shell: Shell) -> Vec<Example> {
         let Some(db) = self.log_db.as_deref().filter(|p| p.exists()) else {
             return Vec::new();
@@ -244,6 +260,17 @@ impl Router {
     pub async fn suggest(&self, req: &Request, who: Suggest, tx: mpsc::Sender<Suggestion>) {
         if Self::query(req).trim().is_empty() {
             return;
+        }
+        if who == Suggest::Local {
+            let known = self.known(req).await;
+            if !known.is_empty() {
+                for c in known {
+                    if tx.send(c.suggestion("installed")).await.is_err() {
+                        break;
+                    }
+                }
+                return;
+            }
         }
         let mut seen = std::collections::HashSet::new();
         if who == Suggest::Local {
@@ -318,7 +345,11 @@ impl Router {
     }
 
     async fn validate(&self, req: &Request, raw: &str) -> Result<Candidate, String> {
-        let command = sanitize_command(raw).map_err(|e| e.to_string())?;
+        let mut command = sanitize_command(raw).map_err(|e| e.to_string())?;
+        let path = std::env::var("PATH").unwrap_or_default();
+        if let Some(fixed) = installed::fix_self_update(&command, &path) {
+            command = fixed;
+        }
         let mut verdict = Verdict::default();
         let syntax_ok = match syntax::check(req.shell, &command).await {
             Syntax::Ok | Syntax::Unknown(_) => true,
@@ -379,6 +410,14 @@ impl Router {
             return Response {
                 v: VERSION,
                 payload: Some(bodies.into()),
+                ..Default::default()
+            };
+        }
+        if let Some(c) = self.known(req).await.into_iter().next() {
+            return Response {
+                v: VERSION,
+                command: c.command,
+                tags: c.verdict.tags,
                 ..Default::default()
             };
         }

@@ -282,6 +282,10 @@ fn request(a: AskArgs) -> Request {
         last_cmd: a.last_cmd.filter(|s| !s.is_empty()),
         history,
         known_names: None,
+        // Not an argument: definitions may hold secrets, arguments show in `ps`.
+        aliases: std::env::var(paths::ALIASES_ENV)
+            .map(|s| shellllm::installed::parse_aliases(&s))
+            .unwrap_or_default(),
         session: a.session,
         dry_run: a.dry_run,
         suggest: None,

@@ -382,3 +382,17 @@ changes were made (5 of them in Hebrew). Graded blind by Opus 5.6 (0/1/2); a lis
 - Minimal context costs Haiku nothing on this set. Requests that depend on file names it was not given
   ("open the log") will suffer; the set has few of those.
 - The remaining local failures are mostly missing `sudo` and `xargs` quoting.
+
+## 14. Answers without a model (2026-12-27)
+
+"update claude" got `claude update` from every model. On a machine where mise installed it, that command
+only prints "managed by a package manager" and exits 0, so no validator catches it. `installed.rs` knows:
+
+- **Aliases** (bash, zsh). The shell passes the output of `alias` in the environment. An alias whose name (two
+  words or more) is in the request, and that covers every other word of it, is the answer, shown expanded.
+  Aliases stay in the daemon: they are in no prompt and not in the log.
+- **Tool managers.** "update X" where mise or Homebrew installed the X that runs gives `mise upgrade X` or
+  `brew upgrade X`. A model's `X update` is rewritten the same way, whatever the request's language.
+
+These run first; when one matches, no tier is asked. Not covered: programs from the system package manager
+(left to the model), and fish and nu aliases.

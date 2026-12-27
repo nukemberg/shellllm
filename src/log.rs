@@ -377,6 +377,7 @@ mod tests {
             last_cmd: None,
             history: history.iter().map(|s| s.to_string()).collect(),
             known_names: None,
+            aliases: vec![],
             session: Some(session.into()),
             dry_run: false,
             suggest: None,

@@ -43,6 +43,9 @@ pub struct Request {
     /// Aliases and functions known to the shell; `None` means use the daemon's cache.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_names: Option<Vec<String>>,
+    /// (name, definition). Used on this machine only, never part of a prompt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     #[serde(default)]
@@ -140,6 +143,7 @@ mod tests {
             last_cmd: Some("ls -Z".into()),
             history: vec!["a".into(), "b\nmulti".into()],
             known_names: None,
+            aliases: vec![],
             session: Some("nu:1".into()),
             dry_run: false,
             suggest: None,

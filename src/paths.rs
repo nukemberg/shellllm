@@ -40,6 +40,8 @@ pub fn runtime_dir() -> PathBuf {
     tmp.join(format!("{APP}-{}", uid()))
 }
 
+/// Output of the shell's `alias`, set by the shell snippets.
+pub const ALIASES_ENV: &str = "SHELLLLM_ALIASES";
 /// Overrides the socket path (tests, multiple daemons).
 pub const SOCKET_ENV: &str = "SHELLLLM_SOCKET";
 
