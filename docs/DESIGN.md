@@ -399,11 +399,13 @@ These run first; when one matches, no tier is asked. Not covered: programs from 
 
 ## 15. What an existing command does (2026-12-27)
 
-For a line that starts with a command that exists, `suggest --explain` returns a check mark with the tool's (or
-subcommand's) description, and one sentence about this exact line. `daemon/explain.rs`:
+For a line that starts with a command that exists, `suggest --explain` returns a check mark and one line about
+what this exact line will do. `daemon/explain.rs`:
 
-- The description comes from tldr, then `whatis`, then the shell's `help`; aliases are looked through.
-- Certain mistakes come instead of it: an unknown command later in the line, an option the man page lacks (never
-  the word being typed), a self-update of a tool that mise or Homebrew owns, with the right command as Alt-1.
-- The sentence comes from a local tier, only when there are arguments and the tool has a description (else a
-  model guesses from the name). Remote tiers are never asked. It can be wrong in details, so it is shown dimmed.
+- When the line is a tldr example, that example's text. Otherwise a sentence from a local tier, which gets the
+  tool's page as reference; aliases are looked through. Remote tiers are never asked.
+- The tool's own description is not shown next to arguments: "fast package manager" does not say what
+  `pnpm -g upgrade` will do. It is the fallback for a bare command or a subcommand with its own page; otherwise,
+  and for tools nobody described (a model would guess from the name), only the name is shown.
+- Certain mistakes come instead: an unknown command later in the line, an option the man page lacks (never the
+  word being typed), a mise shim with no active version, a self-update of a tool that mise or Homebrew owns, with the right command as Alt-1.

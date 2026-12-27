@@ -22,7 +22,7 @@
 #   shellllm_live=1          under ble.sh: when you pause while typing something
 #                            that is not a command, show candidates from the local
 #                            tiers below the line. Alt-1 .. Alt-4 insert one.
-#                            For a command that exists: a check mark and what it does.
+#                            For a command that exists: a check mark and what the line will do.
 #   shellllm_explain=0       leave that last part out
 # Nothing generated is ever executed: it only goes into the buffer.
 
@@ -322,7 +322,6 @@ __shellllm_live_show() {
       case ${lines[i]#'! '} in
         ok$'\t'*) text+="$esc[32m✓$esc[m ${cmd::COLUMNS-14}" ;;
         problem$'\t'*) text+="$esc[31m✗$esc[m ${cmd::COLUMNS-4}" ;;
-        note$'\t'*) text+="  $esc[2m${cmd::COLUMNS-4}$esc[m" ;;
         *)
           __shellllm_live_cmds+=("$cmd")
           text+="$esc[36mAlt-${#__shellllm_live_cmds[@]}$esc[m  $cmd"

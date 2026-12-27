@@ -311,9 +311,9 @@ async fn explained(r: &Router, buffer: &str) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn explain_asks_only_local_tiers_and_only_about_arguments() {
-    let (cloud, local) = (mock(&["never"]), mock(&["Lists /tmp in long format."]));
-    let (cloud_seen, local_seen) = (cloud.seen(), local.seen());
+async fn explain_is_one_line_about_the_whole_command_from_local_tiers() {
+    let (cloud, local) = (mock(&["never"]), mock(&["Lists /tmp in long format.", "?"]));
+    let cloud_seen = cloud.seen();
     let r = router(vec![cloud, local]).with_policies(vec![
         TierPolicy::default(),
         TierPolicy {
@@ -321,19 +321,13 @@ async fn explain_asks_only_local_tiers_and_only_about_arguments() {
             ..Default::default()
         },
     ]);
-    let bare = explained(&r, "ls").await;
-    assert_eq!(bare.len(), 1, "{bare:?}");
-    assert_eq!(bare[0].0, "ok");
-    assert!(
-        local_seen.lock().unwrap().is_empty(),
-        "no model for a bare command"
-    );
-    let full = explained(&r, "ls -l /tmp").await;
+    let ok = |s: &str| [("ok".to_string(), s.to_string())];
     assert_eq!(
-        full[1],
-        ("note".into(), "Lists /tmp in long format.".into())
+        explained(&r, "ls -l /tmp").await,
+        ok("Lists /tmp in long format")
     );
-    assert!(cloud_seen.lock().unwrap().is_empty());
+    // The model does not know: no encyclopedia entry about `ls` instead.
+    assert_eq!(explained(&r, "ls frobnicate").await, ok("ls"));
     // A certain mistake is reported instead, without a model.
     let bad = explained(&r, "ls /tmp | no-such-tool-xyz x").await;
     assert_eq!(
@@ -343,4 +337,5 @@ async fn explain_asks_only_local_tiers_and_only_about_arguments() {
             "command not found: no-such-tool-xyz".into()
         )]
     );
+    assert!(cloud_seen.lock().unwrap().is_empty());
 }

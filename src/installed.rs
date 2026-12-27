@@ -81,6 +81,17 @@ fn update_target(query: &str) -> Option<String> {
     }
 }
 
+/// The program on PATH is only a mise shim: it runs if mise has a version active
+/// for the directory. `Some(true)` when mise at least has it installed.
+pub fn mise_shim(program: &str, path_var: &str) -> Option<bool> {
+    let found = std::env::split_paths(path_var)
+        .map(|d| d.join(program))
+        .find(|p| p.is_file())?;
+    let shim = found.parent()?.file_name()? == "shims"
+        && found.canonicalize().ok()?.file_name()? == "mise";
+    shim.then(|| mise_dir().join("installs").join(program).is_dir())
+}
+
 fn mise_dir() -> PathBuf {
     std::env::var_os("MISE_DATA_DIR")
         .map(PathBuf::from)
@@ -228,6 +239,8 @@ mod tests {
             .map(|d| t.join(d)),
         )
         .unwrap();
+        assert!(mise_shim("shimmed", path.to_str().unwrap()).is_some());
+        assert!(mise_shim("direct", path.to_str().unwrap()).is_none());
         let get = |p: &str| manager_update(p, path.to_str().unwrap(), &mise);
         for tool in ["direct", "shimmed", "wrapped"] {
             assert_eq!(get(tool), Some(format!("mise upgrade {tool}")));

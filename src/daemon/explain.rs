@@ -1,5 +1,5 @@
-//! What an existing command line does, in a line or two. Facts first (tool
-//! managers, tldr, `whatis`, shell help); a local model only for the arguments.
+//! What the typed command line will do, in one line. Facts first (tool managers,
+//! a matching tldr example); otherwise a sentence from a local model.
 //! Nothing here reaches a remote tier. See docs/DESIGN.md §15.
 
 use std::process::Stdio;
@@ -62,6 +62,13 @@ fn expanded(words: &[String], aliases: &[(String, String)]) -> Option<Vec<String
     (!out.is_empty()).then_some(out)
 }
 
+/// The line is one of the page's own examples: its description is a fact.
+fn documented(cmd: &str, examples: &[Example]) -> Option<String> {
+    let same = |e: &&Example| e.command.split_whitespace().eq(cmd.split_whitespace());
+    let e = examples.iter().find(same)?;
+    Some(shortened(&e.request, NOTE_MAX))
+}
+
 /// A model's answer as one clean line, or nothing.
 fn note(raw: &str) -> Option<String> {
     let text: String = raw
@@ -70,7 +77,7 @@ fn note(raw: &str) -> Option<String> {
         .chars()
         .filter(|c| !c.is_control() && *c != '`')
         .collect();
-    let text = text.trim();
+    let text = text.trim().trim_end_matches('.');
     let ok = text.chars().count() > 2 && text.chars().count() <= NOTE_MAX && !text.starts_with('?');
     ok.then(|| text.to_string())
 }
@@ -90,6 +97,19 @@ async fn output(prog: &str, args: &[&str]) -> Option<String> {
         .ok()?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     (out.status.success() && !text.trim().is_empty()).then_some(text)
+}
+
+/// False only when mise says that nothing is active.
+async fn mise_runs(tool: &str, cwd: &str) -> bool {
+    let run = Command::new("mise")
+        .args(["which", tool])
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .status();
+    !matches!(tokio::time::timeout(PROBE_TIMEOUT, run).await, Ok(Ok(s)) if !s.success())
 }
 
 /// From the man page index, or the shell's own help for a builtin.
@@ -142,6 +162,19 @@ impl Router {
         let Some(words) = stages.first() else { return };
         let tool = words[0].as_str();
 
+        if let Some(installed) = installed::mise_shim(tool, &path)
+            && !mise_runs(tool, &req.cwd).await
+        {
+            let why = format!("{tool} will not run: mise has no version of it active here");
+            let _ = tx.send(line("problem", why, vec![])).await;
+            if installed {
+                let _ = tx
+                    .send(line("try", format!("mise use -g {tool}"), vec![]))
+                    .await;
+            }
+            return;
+        }
+
         // Only what is certain: known names, documented options, finished words.
         let done = finished(&req.buffer);
         let builtins = self.builtins_for(req.shell).await;
@@ -190,39 +223,42 @@ impl Router {
         } else {
             vec![]
         };
-        let head = if about.is_empty() {
-            title.clone()
-        } else {
-            format!("{title}: {}", shortened(&about, ABOUT_MAX))
-        };
-        if tx.send(line("ok", head, tags)).await.is_err() {
-            return;
-        }
-        // A bare command needs no more, and about a tool nobody described a model
-        // would only guess from its name.
-        if about.is_empty() || stages.len() == 1 && words.len() <= title.split(' ').count() {
-            return;
-        }
-        let examples = page.map_or(&[][..], |(_, _, ex)| ex);
         let shown = match &real {
             Some(w) if stages.len() == 1 => w.join(" "),
             _ => text.to_string(),
         };
-        let prompt = self.outgoing(&explain_prompt(&shown, &about, examples));
+        let examples = page.map_or(&[][..], |(_, _, ex)| ex);
+        let bare = stages.len() == 1 && words.len() == 1;
+        let says = match documented(&shown, examples) {
+            Some(s) => Some(s),
+            // About a tool nobody described, a model would only guess from its name.
+            None if about.is_empty() || bare => None,
+            None => self.sentence(&shown, &about, examples).await,
+        };
+        // The description is about the tool, not the line: only for a bare command
+        // or a subcommand's own page. Otherwise just the name.
+        let fallback = || match (bare || title.contains(' ')) && !about.is_empty() {
+            true => shortened(&about, ABOUT_MAX),
+            false => title.clone(),
+        };
+        let _ = tx
+            .send(line("ok", says.unwrap_or_else(fallback), tags))
+            .await;
+    }
+
+    /// What this exact line does, from a local tier.
+    async fn sentence(&self, cmd: &str, about: &str, examples: &[Example]) -> Option<String> {
+        let prompt = self.outgoing(&explain_prompt(cmd, about, examples));
         for (tier, backend) in self.tiers.iter().enumerate() {
             if !self.policies[tier].local {
                 continue;
             }
             match backend.complete(&prompt).await {
-                Ok(c) => {
-                    if let Some(n) = note(&c.raw) {
-                        let _ = tx.send(line("note", n, vec![])).await;
-                    }
-                    return;
-                }
+                Ok(c) => return note(&c.raw),
                 Err(e) => eprintln!("explain: {}: {e}", backend.name()),
             }
         }
+        None
     }
 }
 
@@ -253,8 +289,21 @@ mod tests {
     }
 
     #[test]
+    fn a_documented_line_needs_no_model() {
+        let ex = [Example {
+            request: "Start an interactive session".into(),
+            command: "claude".into(),
+        }];
+        assert_eq!(
+            documented("claude ", &ex).as_deref(),
+            Some("Start an interactive session")
+        );
+        assert_eq!(documented("claude -c", &ex), None);
+    }
+
+    #[test]
     fn notes_are_one_clean_line() {
-        assert_eq!(note("Lists `x`.\x1b\nmore").as_deref(), Some("Lists x."));
+        assert_eq!(note("Lists `x`.\x1b\nmore").as_deref(), Some("Lists x"));
         for bad in ["?", "", "? unknown", &"x".repeat(200)] {
             assert_eq!(note(bad), None);
         }

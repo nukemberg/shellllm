@@ -64,7 +64,7 @@ pub enum Suggest {
     /// The remaining tiers.
     Remote,
     /// Say what the command line in the buffer does. This machine only.
-    /// `source` is then `ok`, `problem`, `note` or `try` (a better command).
+    /// `source` is then `ok`, `problem` or `try` (a better command).
     Explain,
 }
 
