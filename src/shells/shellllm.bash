@@ -251,6 +251,9 @@ __shellllm_live_idle() {
   ble/util/idle.wait-user-input
   [[ ${shellllm_live:-0} != 0 ]] || return 0
   local text=$_ble_edit_str
+  # ble.sh keeps its grey suggestion in the buffer, between cursor and mark.
+  [[ ${_ble_edit_mark_active-} != auto_complete ]] ||
+    text=${text::_ble_edit_ind}${text:_ble_edit_mark}
   if [[ $text == "${__shellllm_live_text-}" ]]; then
     [[ ! ${__shellllm_live_pid-} ]] || __shellllm_live_show
     return 0
@@ -324,6 +327,12 @@ if [[ ${BLE_VERSION-} && ${shellllm_live:-0} != 0 ]] && declare -F ble/util/idle
   }
   blehook keymap_emacs_load+='__shellllm_live_keys emacs'
   blehook keymap_vi_load+='__shellllm_live_keys vi_imap'
+fi
+
+# While ble.sh shows a grey suggestion, its own Ctrl-G only hides that: pass the key on.
+if [[ ${BLE_VERSION-} && ${shellllm_key:-\\C-g} == '\C-g' ]] && declare -F blehook >/dev/null; then
+  __shellllm_ble_key() { ble-bind -m auto_complete -f C-g auto_complete/cancel-default; }
+  blehook complete_load+=__shellllm_ble_key
 fi
 
 for __shellllm_map in emacs-standard vi-insert vi-command; do
